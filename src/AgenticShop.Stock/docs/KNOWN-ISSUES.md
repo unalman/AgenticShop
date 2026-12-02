@@ -29,7 +29,9 @@ dead-letter queue a nack either discards the message anyway or loops forever fil
 consequence is that `OrderPlacedConsumerTests` cannot assert every published message was processed,
 and an order can stay `Pending` in Ordering with no outcome ever arriving — the stranded-`Pending`
 residual in `../../../docs/KNOWN-ISSUES.md`. Only contention with `PUT /api/v1/stock/{productId}`
-can provoke it now, so it is rare; a DLQ plus a reservation-expiry worker is what closes it.
+can provoke it now, so it is rare; the DLQ (**D17**), its replay worker (**D18**) and Ordering's
+timeout worker (**O24**) now close it. (The body above predates D17: the nack now dead-letters rather
+than acknowledging the message away.)
 
 ### API
 

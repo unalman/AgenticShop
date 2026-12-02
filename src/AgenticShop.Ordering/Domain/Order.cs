@@ -92,8 +92,29 @@ public class Order
     /// all. O13 anticipated exactly this column. It is nullable rather than defaulted to
     /// <see cref="PlacedAtUtc"/> so that "never updated" stays distinguishable from "updated at the
     /// instant it was placed", which is a difference that matters when reading a stranded order.
+    /// <para>
+    /// <b>A re-offer does not touch it.</b> <see cref="RecordReoffer"/> deliberately leaves this
+    /// null, because "settled or otherwise changed state" is what the column means, and the timeout
+    /// worker's eligibility query reads <c>UpdatedAtUtc IS NULL</c> as "still waiting to be settled".
+    /// Stamping it on a re-offer would make the order permanently ineligible for its next one and
+    /// silently disable the backstop for exactly the orders it exists for.
+    /// </para>
     /// </remarks>
     public DateTimeOffset? UpdatedAtUtc { get; private set; }
+
+    /// <summary>
+    /// How many times the timeout worker has re-offered this order for fulfilment.
+    /// </summary>
+    /// <remarks>
+    /// Added by O24 as the single column the worker needs. It serves two jobs at once: it is the
+    /// bound (<c>ReofferCount &lt; MaxReoffers</c>) and it is the spacing term — a re-offer happens at
+    /// <c>PlacedAtUtc + TimeoutSeconds * (ReofferCount + 1)</c>, so the attempts fall at T, 2T, 3T
+    /// rather than clustering after each pass. A second column storing the last re-offer time would
+    /// carry the same information less directly and cost a migration for nothing the count cannot say.
+    /// Like the replay worker's <c>x-replay-count</c> (O23), this is the worker's own counter, not
+    /// anything borrowed from the broker.
+    /// </remarks>
+    public int ReofferCount { get; private set; }
 
     public IReadOnlyCollection<OrderLine> Lines => _lines;
 
@@ -174,6 +195,37 @@ public class Order
     /// undone, or the outcome is unknown because the reconciliation read failed.
     /// </summary>
     public void MarkPartiallyConfirmed() => TransitionTo(OrderStatus.PartiallyConfirmed);
+
+    /// <summary>
+    /// Records that the timeout worker has re-offered this still-<see cref="OrderStatus.Pending"/>
+    /// order for fulfilment under a new message id (O24).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The guard runs before the mutation, per §4.2: a rejected call leaves the entity byte-identical,
+    /// which matters here because the caller commits the increment in the same transaction as the
+    /// outbox row — an order that had already settled must not spend a count it will never use.
+    /// Reaching the throw means the worker's eligibility check and this write disagreed, i.e. the
+    /// order settled between the two, and the caller treats it as a skip rather than a failure.
+    /// </para>
+    /// <para>
+    /// <b><see cref="UpdatedAtUtc"/> is deliberately not set.</b> The column means "settled or
+    /// otherwise changed state", and the worker's eligibility query depends on it staying null for a
+    /// stranded order; stamping it here would end the order's eligibility after its first re-offer
+    /// and turn a bounded backstop into a single-shot one. A re-offer is not a state change — the
+    /// order is exactly as it was written, only asked again.
+    /// </para>
+    /// </remarks>
+    public void RecordReoffer()
+    {
+        if (Status != OrderStatus.Pending)
+        {
+            throw new InvalidOperationException(
+                $"Order {Id} is {Status}; only a Pending order can be re-offered for fulfilment.");
+        }
+
+        ReofferCount++;
+    }
 
     /// <summary>
     /// <c>ORD-yyyyMMdd-xxxxxxxx</c>: sortable by day, human-referenceable, and derived entirely

@@ -222,6 +222,12 @@ public sealed class OrderPlacedConsumer(
         RejectionReason? reason = null;
         var failedProductId = Guid.Empty;
 
+        // Captured by the reservation-uniqueness catch inside the first scope's SaveChangesAsync, for
+        // the same reason `reason` is hoisted: the recovery must read only durably committed rows, and
+        // the failed context cannot do that. A non-null value is the flag; it is kept as the exception
+        // itself so the coverage check can rethrow the real collision rather than a reconstruction.
+        DbUpdateException? reservationCollision = null;
+
         using (var scope = scopeFactory.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<StockDbContext>();
@@ -316,12 +322,44 @@ public sealed class OrderPlacedConsumer(
                     // inbox row, the holds and the outcome event together, so nothing is missing.
                     return Outcome.Duplicate;
                 }
+                catch (DbUpdateException exception)
+                    when (ConstraintName(exception) == StockReservationConfiguration.UniqueOrderStockItemIndexName)
+                {
+                    // Why this arm exists (D19): Ordering's timeout worker re-offers a stranded order
+                    // under a *new* message id, because the original outcome may have been lost in
+                    // transit and the inbox must not swallow the re-offer. A new id gets past the inbox
+                    // and then hits UNIQUE(order_id, stock_item_id) against the holds the first
+                    // processing already committed. That collision is not a failure — it is evidence
+                    // this order was answered once — so the answer is republished from those rows
+                    // instead of stock being taken a second time. Coverage is verified, never assumed,
+                    // by RecoverExistingHoldsAsync: duplicate lines from a producer bug collide inside
+                    // the insert and roll the whole transaction back, leaving nothing to recover from,
+                    // and a quantity mismatch means the re-offer is not the same order. Either way the
+                    // collision propagates and HandleAsync's generic catch dead-letters it.
+                    //
+                    // Nothing is written or published from here. This context's writes are all rolled
+                    // back but its tracked entities still carry the counter mutations, so recovery runs
+                    // in a fresh scope after the `using` below disposes this one — the same reason the
+                    // rejection path gives.
+                    logger.LogDebug(
+                        "OrderPlaced {MessageId} collided with existing holds for order {OrderId}; recovering from them in a fresh context",
+                        messageId,
+                        payload.OrderId);
+
+                    reservationCollision = exception;
+                }
             }
 
             // The rejection has to be written without the mutations this context is already carrying
             // from the lines that succeeded before the failure. Discarding it and opening a fresh one
             // is what keeps the domain's availability rule in the domain: re-checking `Available` here
             // to avoid the mutations would be a second copy of a guard the entity owns.
+        }
+
+        if (reservationCollision is not null)
+        {
+            return await RecoverExistingHoldsAsync(
+                messageId, traceParent, payload, now, reservationCollision, stoppingToken);
         }
 
         var rejected = new StockReservationRejected(
@@ -365,6 +403,139 @@ public sealed class OrderPlacedConsumer(
                 return Outcome.Duplicate;
             }
         }
+    }
+
+    /// <summary>
+    /// Answers a re-offer that arrived under a new message id by republishing the outcome of the holds
+    /// this order already has, moving no counter.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Why it exists (D19).</b> The inbox deduplicates a delivery that carries an id Stock has seen;
+    /// that covers a redelivery and the dead-letter replay's retry under the <i>same</i> id (D18).
+    /// Ordering's timeout worker re-offers a stranded order under a <b>new</b> id precisely because the
+    /// original outcome may have been lost in transit, so the inbox must not swallow it. What must not
+    /// happen is that the new id takes stock twice. The reservation uniqueness constraint is what tells
+    /// us the first processing committed, and this method turns that collision into the answer the
+    /// order was already given.
+    /// </para>
+    /// <para>
+    /// <b>Coverage is verified, not assumed.</b> The existing holds must account for every line of the
+    /// payload: one row per line, all <c>Confirmed</c>, matching on product id and quantity. Anything
+    /// else means data damage or a producer bug, and guessing an outcome from a partial or absent set of
+    /// rows would publish a claim about inventory this service never committed — so the original
+    /// <see cref="DbUpdateException"/> is rethrown instead and the generic catch dead-letters the
+    /// delivery, where the replay worker can surface it. Two shapes reach that rethrow: duplicate
+    /// product lines in one payload, which collide with <i>each other</i> inside the insert and roll the
+    /// whole transaction back so that nothing exists to recover from, and a re-offered quantity that
+    /// differs from what was held.
+    /// </para>
+    /// <para>
+    /// <b>A fresh context</b> for the same reason the rejection path gives: the failed scope's writes are
+    /// rolled back but its tracked entities still carry the mutations, and recovery must read only what
+    /// is durably committed. The existing holds are read in <b>one statement</b> (the D15 rule) — a
+    /// decision spanning several rows read across two snapshots is a decision about state that never
+    /// existed — ordered by product id so the republished lines are deterministic.
+    /// </para>
+    /// <para>
+    /// <b>No counter moves here.</b> The units already left <c>quantity_on_hand</c> when the first
+    /// processing committed, and the lines come from the existing rows rather than from the payload
+    /// because those rows are the truth of what was held. The event's own id is fresh: it is a different
+    /// message answering a different delivery, and a consumer that deduplicated on it would treat the
+    /// republished answer as the one it may have missed.
+    /// </para>
+    /// </remarks>
+    private async Task<Outcome> RecoverExistingHoldsAsync(
+        Guid messageId,
+        string? traceParent,
+        OrderPlaced payload,
+        DateTimeOffset now,
+        DbUpdateException collision,
+        CancellationToken stoppingToken)
+    {
+        using var scope = scopeFactory.CreateScope();
+
+        var db = scope.ServiceProvider.GetRequiredService<StockDbContext>();
+
+        // One snapshot for the whole order, joined so the product id — which lives on StockItem, not on
+        // the reservation — arrives with the hold that carries it.
+        var existing = await db.StockReservations
+            .Where(reservation => reservation.OrderId == payload.OrderId)
+            .Join(db.StockItems, reservation => reservation.StockItemId, item => item.Id, (reservation, item) => new
+            {
+                item.ProductId,
+                reservation.Quantity,
+                reservation.Status
+            })
+            .OrderBy(row => row.ProductId)
+            .ToListAsync(stoppingToken);
+
+        // A bijection, not "every line finds some row": with duplicate product lines in the payload a
+        // loose Any would let two lines match one hold while another hold goes unmatched, and the
+        // republished answer would describe holds the re-offer never asked for. Ordering combines
+        // duplicates, so this shape is a producer bug — exactly what the coverage check exists to catch.
+        var wanted = payload.Lines
+            .Select(line => (line.ProductId, line.Quantity))
+            .OrderBy(pair => pair.ProductId)
+            .ToList();
+
+        var held = existing
+            .Select(row => (row.ProductId, row.Quantity))
+            .OrderBy(pair => pair.ProductId)
+            .ToList();
+
+        var coversThePayload =
+            existing.All(row => row.Status == ReservationStatus.Confirmed)
+            && wanted.SequenceEqual(held);
+
+        if (!coversThePayload)
+        {
+            logger.LogError(
+                "OrderPlaced {MessageId} collided with existing holds for order {OrderId} that do not cover it: {ExistingRows} row(s) against {PayloadLines} line(s). Republishing would be guessing, so the delivery is being dead-lettered.",
+                messageId,
+                payload.OrderId,
+                existing.Count,
+                payload.Lines.Count);
+
+            throw collision;
+        }
+
+        var committed = new StockCommitted(
+            Guid.NewGuid(),
+            payload.OrderId,
+            now,
+            existing.Select(row => new StockCommittedLine(row.ProductId, row.Quantity)).ToList());
+
+        db.InboxMessages.Add(InboxMessage.Create(messageId, StockEventTopology.OrderPlacedRoutingKey, now));
+
+        db.OutboxMessages.Add(OutboxMessage.Create(
+            committed.MessageId,
+            StockEventTopology.StockExchange,
+            StockEventTopology.CommittedRoutingKey,
+            JsonSerializer.Serialize(committed, StockMessageJson.Options),
+            traceParent,
+            now));
+
+        try
+        {
+            await db.SaveChangesAsync(stoppingToken);
+        }
+        catch (DbUpdateException exception)
+            when (ConstraintName(exception) == InboxMessageConfiguration.PrimaryKeyName)
+        {
+            // A concurrent delivery of this same message id won the race to record it. Its transaction
+            // carried the inbox row and the republished outcome together, so acknowledging is correct.
+            return Outcome.Duplicate;
+        }
+
+        logger.LogInformation(
+            "OrderPlaced {MessageId} re-offered order {OrderId} under a new message id; found {HoldCount} existing confirmed hold(s) and republished StockCommitted {CommittedMessageId} without moving any counter",
+            messageId,
+            payload.OrderId,
+            existing.Count,
+            committed.MessageId);
+
+        return Outcome.Reserved;
     }
 
     /// <summary>

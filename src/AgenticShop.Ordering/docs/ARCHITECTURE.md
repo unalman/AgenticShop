@@ -347,7 +347,8 @@ order id and `GET /api/v1/orders/{id}` returns the whole record. A work queue wa
 Phase 2's saga; the saga was removed rather than built (**O22**), and what exists is a broker queue —
 `ordering.stock-outcomes` with its dead-letter queue (**O21**) — which is still a different thing from a
 paginated read. The gap this leaves is scheduling, not surface: a dead-lettered outcome is now replayed
-(**O23**), but nothing settles an order whose outcome never came, and that is Phase 3's remaining worker.
+(**O23**), and an order whose outcome never came is re-offered by the order-timeout worker (**O24**),
+bounded; after its bound it waits for an operator.
 
 There is **no route that mutates a persisted order** — no cancel, no confirm-later. That is what makes
 the row write-once, `Pending` unpersisted, and `xmin` currently inert.

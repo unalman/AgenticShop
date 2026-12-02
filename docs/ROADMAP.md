@@ -338,9 +338,9 @@ becoming all-or-nothing.
 
 - *An order accepted and never settled.* The dual-write orphan is closed, but this milder exposure
   replaced it. A dead-lettered delivery is now preserved rather than discarded, so the evidence
-  survives. Both dead-letter queues are now replayed by bounded workers (**D18**, **O23**); an outcome
-  lost in transit with no dead-lettered evidence anywhere still strands the order. Phase 3's timeout
-  worker.
+  survives. Both dead-letter queues are now replayed by bounded workers (**D18**, **O23**), and an
+  outcome lost in transit with no dead-lettered evidence anywhere is re-offered by the order-timeout
+  worker (**O24**). After its bound an unanswerable order waits for an operator.
 - *Retry policies, and pruning either dead-letter queue.* The replay loop (**D18**) brought the first
   scheduling machinery; a retention policy and consumer retry are still unbuilt. Phase 3.
 - *The double-loss and generic-fault dead-letter paths are not deterministically tested.* They need a
@@ -361,11 +361,13 @@ whole suite with `docker compose stop db`, all 505 green.
   the repository's first scheduling machinery: bounded attempts, a minimum age, rotation instead of
   discard, and a worker-owned `x-replay-count` header because the broker's `x-death.count` was measured
   not to increment across a replay. Pruning either queue is still open
-- Reservation-expiry background worker (the `ExpiresAtUtc` concept deliberately skipped in Phase 0).
-  **Its job changed when the confirm phase was deleted:** there is no compensation release left to
-  fail, so what it is for now is the residual the replay workers cannot reach — an order accepted and
-  never settled with no dead-lettered evidence anywhere, which needs Stock order-level idempotency
-  first. The replay loop arrived before it deliberately: it recovers the two principal stranding
+- ~~Reservation-expiry background worker~~ **done as the order-timeout worker (2026-12-02, Ordering
+  O24, on Stock D19)** — the `ExpiresAtUtc` concept was deliberately skipped in Phase 0, and its job
+  changed when the confirm phase was deleted: there is no compensation release left to fail, so what it
+  is for now is the residual the replay workers cannot reach — an order accepted and never settled with
+  no dead-lettered evidence anywhere. It re-offers such an order under a new message id after an
+  age-multiple threshold, bounded; Stock's D19 catch arm republishes the committed answer without taking
+  stock twice. The replay loops arrived first deliberately: they recover the two principal stranding
   causes without touching Stock's reserve path
 - Read models / projections — CQRS on the read side only, introduced when a real query needs it
 - Consumer-driven contract tests (Pact), so services can evolve independently — the answer to

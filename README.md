@@ -389,14 +389,17 @@ outcome binary, so `PartiallyConfirmed` is unreachable from the event path and O
 policy has no equivalent there — it survives only for rows the old path wrote. `mandatory` is now
 `true` on both publishers, so an event with no bound queue fails loudly instead of vanishing; the
 consequence is that a producer's outbox backs up while its consumer is down. And an order whose
-outcome never arrives stays `Pending` forever: there is no timeout or poller, because the
-reservation-expiry worker is Phase 3, and the query that finds such an order is in
-`docs/KNOWN-ISSUES.md`.
-`src/AgenticShop.Stock/docs/DECISIONS.md` → D16 ·
-`src/AgenticShop.Ordering/docs/DECISIONS.md` → O19, O20.
+outcome never arrives is no longer stranded forever: the dead-letter replay workers (D18, O23) recover
+a dead-lettered delivery, and the order-timeout worker (O24) re-offers an order with no dead-lettered
+evidence anywhere, bounded by age multiples — Stock's D19 catch arm keeps the re-offer from taking
+stock twice. After its bound an unanswerable order stays `Pending` for an operator; the query that
+finds it is in `docs/KNOWN-ISSUES.md`.
+`src/AgenticShop.Stock/docs/DECISIONS.md` → D16, D18, D19 ·
+`src/AgenticShop.Ordering/docs/DECISIONS.md` → O19, O20, O23, O24.
 
 **Phase 3 — Data and scale**
-Reservation-expiry worker · read models · consumer-driven contract tests.
+Dead-letter replay worker (done) · order-timeout worker (done) · read models · consumer-driven
+contract tests · DLQ retention.
 
 **Phase 4 — Platform**
 YARP gateway · Kubernetes · service discovery and mTLS · load and chaos testing.

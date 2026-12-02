@@ -27,9 +27,9 @@ outbound calls, and the one that forced the conventions to be re-derived rather 
 correlation middleware, `IRequestContract`, the logging, tracing and health-response configuration
 and the exception-handler skeleton.
 
-Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **543 pass**
-(Shared 45 unit; Catalog 68 unit + 44 integration; Stock 94 unit + 56 integration; Ordering 148 unit
-+ 88 integration). Database isolation verified 22/22.
+Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **570 pass**
+(Shared 45 unit; Catalog 68 unit + 44 integration; Stock 94 unit + 60 integration; Ordering 166 unit
++ 93 integration). Database isolation verified 22/22.
 
 ## 2. Service boundaries
 
@@ -252,7 +252,9 @@ without it the dead-lettered message is dropped, and the original key survives o
 **The dead-letter replay worker** (Stock **D18**, Ordering **O23**) advances both dead-letter queues
 under bounded attempts and a minimum age, all required configuration. Its attempt counter is the
 worker's own `x-replay-count` header — the broker's `x-death.count` was measured not to increment
-across a replay. Consumer retry stays deferred. **The saga left the plan rather than the phase** (Ordering **O22**): its three
+across a replay. **The order-timeout worker** (Ordering **O24**) re-offers a stranded `Pending` order
+under a new message id after an age-multiple threshold, bounded; Stock's **D19** catch arm republishes
+the committed answer for such a re-offer without taking stock twice. Consumer retry stays deferred. **The saga left the plan rather than the phase** (Ordering **O22**): its three
 jobs lost their subject when the confirm phase was deleted, and no later phase reintroduces one. Do not
 add it. Nothing else on the list above has been unblocked.
 

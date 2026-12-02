@@ -705,7 +705,7 @@ repository has no scheduling machinery; the reservation-expiry worker is Phase 3
 **Revised 2026-12-02.** Stock's dead-letter queue now has a bounded replay worker (its **D18**), so the
 dead-lettered-`OrderPlaced` cause above self-heals within its bounds. An outcome dead-lettered here
 (**O21**) is likewise replayed now (**O23**). What remains is the outcome lost in transit with no
-dead-lettered evidence anywhere — the timeout worker is still Phase 3.
+dead-lettered evidence anywhere — now re-offered by the timeout worker (**O24**), within its bounds.
 
 **Verified.** Full suite **552/552**, Ordering's integration project 94 (87 before this decision). The
 messaging tests run against a real `rabbitmq:4-alpine` container: a published `StockCommitted` settles a
@@ -835,8 +835,8 @@ dead-lettered delivery needs something to replay it. Both are scheduling machine
 reservation-expiry worker, and the same reason retry policies and DLQ retention were not bundled into
 the dead-letter increment (**O21**).
 
-**Revised 2026-12-02.** The replay half arrived as **O23**; the timeout half is still open, and it needs
-Stock order-level idempotency first.
+**Revised 2026-12-02.** The replay half arrived as **O23** and the timeout half as **O24** (on Stock's
+**D19** idempotency). Neither is a saga: both are single-step scheduling machinery.
 
 **What would re-earn it.** A second step. Payment is the obvious one: an order that must reserve stock
 *and* take payment has a partial outcome again, and compensation becomes real. Payment is declined and
@@ -897,6 +897,9 @@ O21 records. No timeout for an outcome lost in transit with no dead-lettered evi
 is the reservation-expiry worker, still open, and it needs Stock order-level idempotency first. No
 change to the consumer's one bounded requeue.
 
+**Revised 2026-12-02, the same day.** The timeout worker arrived — **O24**, on Stock's **D19**. An
+outcome lost in transit with no dead-lettered evidence is now re-offered, bounded. Pruning remains open.
+
 **Known test gap, carried over deliberately.** `ARotationPreservesTheMessageAndItsHeadersAcrossPasses`
 performs the rotation itself rather than starting the worker — the same gap D18 records for Stock.
 Parity of the property list is the point; closing it in one copy and not the other would make the two
@@ -909,6 +912,62 @@ reads the shipped `appsettings.json`. `OrderingApiFactory` strips all three host
 collection's isolation guard names the replay loop as well.
 
 ---
+
+## O24 · The order-timeout worker: re-offer the stranded order the replay workers cannot see
+
+**Added 2026-12-02, Phase 3. Built on Stock's D19.**
+
+**Decision.** `OrderTimeoutWorker` re-offers an order that is still `Pending`, has never changed state
+(`UpdatedAtUtc IS NULL`), sits below `MaxReoffers`, and was placed more than
+`TimeoutSeconds * (ReofferCount + 1)` ago. Each re-offer writes a fresh `OrderPlaced` outbox row under
+a **new message id** and calls `Order.RecordReoffer()`, in one `SaveChangesAsync`. One new column,
+`orders.reoffer_count` (int, default 0, CHECK >= 0), carries both the bound and the spacing term, so
+the attempts fall at T, 2T, 3T after placement and then stop. Config `OrderTimeout:IntervalSeconds`,
+`TimeoutSeconds`, `MaxReoffers` is required and validated at startup; defaults 30 / 300 / 3. Migration
+`AddOrderReofferCount`.
+
+**Why it exists — the residual O21/O23 cannot reach.** The outbox guarantees Ordering wrote the event;
+the consumer's nack path guarantees a delivery it *received* and could not settle lands in the
+dead-letter queue; the replay worker (O23) advances those. But an outcome lost in transit — between
+Stock's publisher and Ordering's consumer, with no dead letter on either side — leaves nothing to
+inspect. The order stays `Pending`, `UpdatedAtUtc` null, and every mechanism keyed on a dead letter is
+silent because there is no dead letter. This loop works from the database alone, the only place that
+stranding is visible.
+
+**Why a new message id, and why it is safe.** The original outcome may have been lost, so the re-offer
+must not be swallowed by Stock's inbox dedup — a fresh id gets it past. Stock's **D19** catch arm makes
+that safe: if Stock already committed, the new delivery collides with the existing holds' unique
+constraint and `RecoverExistingHoldsAsync` republishes `StockCommitted` without moving a counter; if
+Stock never processed it, the delivery is handled as a normal first offer. Either way the order gets
+answered and stock is never taken twice.
+
+**Why age multiples with one column.** A second column storing the last re-offer time would carry the
+same information less directly: T, 2T, 3T is what a fixed per-order interval produces anyway, expressed
+with one integer. The count is the worker's own, like the replay worker's `x-replay-count` (O23) — not
+borrowed from the broker. A young order is not a failure waiting to be retried; its fulfilment may still
+arrive normally, and re-offering early would spend broker traffic on a race nobody needs to force.
+
+**`UpdatedAtUtc` is deliberately untouched.** `RecordReoffer` guards `Status == Pending` and increments
+the count without stamping `UpdatedAtUtc`, because that column means "settled or otherwise changed
+state" and the eligibility query reads its null as "still waiting". Stamping it would end the order's
+eligibility after its first re-offer and turn a bounded backstop into a single-shot one.
+
+**Outbox, not a direct publish.** Routing the re-offer through `OutboxPublisher` buys the whole outbox
+guarantee — atomicity with the count, retry across a broker outage — for free. The worker touches only
+the database. `xmin` on `Order` guards the concurrent settlement: a conflict means the outcome consumer
+won, which is the good outcome, so the pass skips it. The pass query is a loose SQL superset (older than
+one T); the exact age-multiple is re-checked per order in a fresh scope, because `AddSeconds` with a
+column-dependent argument may not translate.
+
+**Accepted residual.** A delayed original outcome arriving *after* a re-offer settled the order is a
+different message id on a terminal order, which O21's producer-bug split dead-letters; the replay worker
+then rotates it within its bounds. Rare, bounded, inspectable — the ambiguity a timeout cannot resolve.
+After `MaxReoffers` an unanswerable order stays `Pending` for an operator, findable by
+`status = 'Pending' AND updated_at_utc IS NULL`.
+
+**Verified.** Ordering 166 unit + 93 integration (five worker tests, settings validation, domain guard);
+full suite **570 passing**, build 0 errors 0 warnings; `dotnet ef migrations has-pending-model-changes`
+reports no drift. `ContractSchemaAlignmentTests` unaffected by the new column.
 
 ## Not in the approval list, decided during implementation
 

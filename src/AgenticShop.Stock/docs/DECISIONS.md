@@ -427,6 +427,52 @@ rotate rather than replay; a missing `x-death` rotates; an unreachable broker do
 `DeadLetterReplaySettingsTests` pins the startup validation. `StockApiFactory` strips all three hosted
 services, and the API collection's isolation guard now excludes the replay loop as well.
 
+## D19 · Order-level idempotency: a re-offer under a new message id republishes the answer
+
+**Added 2026-12-02, Phase 3. The prerequisite for Ordering's timeout worker (O24).**
+
+**Decision.** `ReserveAsync` catches `DbUpdateException` on
+`StockReservationConfiguration.UniqueOrderStockItemIndexName` and, in a **fresh context**, runs
+`RecoverExistingHoldsAsync`: it reads the order's existing holds in one statement (joined to
+`stock_items` for the product ids), verifies they cover the payload, and republishes `StockCommitted`
+built from those rows — inbox row for the new message id and outbox row in one `SaveChangesAsync`.
+**No counter moves.** The units already left `quantity_on_hand` on the first processing.
+
+**Why a new id needs this, when the inbox already deduplicates.** The inbox (D16) and the replay
+worker (D18) cover a delivery carrying an id Stock has seen. Ordering's timeout worker re-offers a
+stranded order under a **new** id precisely because the original outcome may have been lost in
+transit — the inbox must not swallow it. A new id gets past the inbox and collides with
+`UNIQUE(order_id, stock_item_id)` against the holds the first processing committed. That collision is
+not a failure; it is evidence the order was answered once. Without this arm the re-offer dead-letters
+and the order stays stranded — the exact thing the timeout worker exists to prevent.
+
+**Coverage is verified as a bijection, never assumed.** The existing holds must account for every
+payload line: one row per line, all `Confirmed`, matching on product id **and** quantity, compared as
+sorted sequences rather than "every line finds some row". A loose `Any` would let a duplicate-line
+payload match two lines to one hold while another hold went unmatched, and the republished answer
+would describe holds the re-offer never asked for. Two shapes fail coverage and rethrow the original
+collision so `HandleAsync`'s generic catch dead-letters them: duplicate product lines in one payload,
+which collide with *each other* inside the insert and roll the whole transaction back leaving nothing
+to recover from; and a re-offered quantity that differs from what was held. Publishing a guessed
+outcome about inventory Stock never committed is worse than admitting the delivery cannot be settled.
+
+**A fresh context, one statement, no pre-check.** The failed scope's writes are rolled back but its
+tracked entities still carry the counter mutations, so recovery reads only durably committed rows in a
+new scope — the same reason the rejection path gives. The holds are read in one statement (D15): a
+decision spanning several rows across two snapshots is a decision about state that never existed. The
+duplicate check is the database's (§4.5), not a pre-flight `AnyAsync`.
+
+**What it does not change.** The same-id rule stands: `ARejectedMessageStaysRejectedAfterStockArrives`
+still pins that a redelivery under the *same* id stays rejected. A re-offer under a *new* id after a
+rejection is a genuinely new offer — the order was never successfully answered — and may now succeed
+if stock arrived; `AReofferAfterARejectionIsANewOffer` pins that distinction. No HTTP surface, no
+change to the xmin requeue-once/dead-letter-twice behaviour.
+
+**Verified.** Stock 94 unit + 60 integration (four new re-offer tests); full suite **570 passing**,
+build 0 errors 0 warnings. The tests assert the counters do not move, the republished event carries a
+fresh id distinct from the first answer, and the mismatch/duplicate shapes dead-letter rather than
+recover.
+
 ## Not in the approval list, decided during implementation
 
 - **Domain exceptions carry typed properties**, and the handler builds client text from them rather

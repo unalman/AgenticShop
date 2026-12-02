@@ -85,9 +85,10 @@ set, so reintroducing one is part of that work rather than a reason to skip it.
 nothing, because Stock's consumer holds all of an order's lines or none of them in one transaction — a
 refused hold rolls back and leaves no `reserved` behind, so there is no stranded hold to compensate
 for. What replaced it is milder and findable: an order accepted as `Pending` whose outcome never
-arrives stays `Pending` forever, because there is no `ExpiresAtUtc` and no expiry worker. The query
-that finds those rows is `status = 'Pending' AND updated_at_utc IS NULL`, since the outcome consumer
-stamps `updated_at_utc` when it settles one. Tracked with its blast radius in
+arrives is now re-offered by the order-timeout worker (**O24**), bounded by age multiples, on Stock's
+**D19** idempotency. After its bound it stays `Pending` for an operator. The query that finds those rows
+is `status = 'Pending' AND updated_at_utc IS NULL`, since the outcome consumer stamps `updated_at_utc`
+when it settles one and a re-offer deliberately does not. Tracked with its blast radius in
 `../../../docs/KNOWN-ISSUES.md` → "Cross-service consistency".
 
 ### Testing

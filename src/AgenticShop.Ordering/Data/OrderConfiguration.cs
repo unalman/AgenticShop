@@ -43,6 +43,11 @@ public sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
             table.HasCheckConstraint(
                 "ck_orders_status_known",
                 "status IN ('Pending', 'Confirmed', 'Failed', 'PartiallyConfirmed')");
+
+            // Defence in depth for O24's counter, same reasoning as total_amount: RecordReoffer only
+            // ever increments, so a negative value means this assembly has a bug — which is why the
+            // handler reports 23514 as a 500 rather than translating it to a client error.
+            table.HasCheckConstraint("ck_orders_reoffer_count_non_negative", "reoffer_count >= 0");
         });
 
         builder.HasKey(o => o.Id);
@@ -73,6 +78,15 @@ public sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
         // Nullable, and deliberately not defaulted to placed_at_utc: null means the row has never
         // been updated, which is a fact worth being able to read off a stranded Pending order.
         builder.Property(o => o.UpdatedAtUtc);
+
+        // O24's re-offer counter. HasDefaultValue(0) so existing rows — every order placed before this
+        // migration — start eligible rather than null, and so an INSERT that omits the column (none of
+        // ours does; EF always writes mapped properties) still lands on zero. Not nullable: "never
+        // re-offered" and "no count recorded" are the same fact here, unlike UpdatedAtUtc, where the
+        // distinction is the point.
+        builder.Property(o => o.ReofferCount)
+            .HasDefaultValue(0)
+            .IsRequired();
 
         // Derived from Status; not a column.
         builder.Ignore(o => o.IsTerminal);

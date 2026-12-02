@@ -80,6 +80,13 @@ builder.Services.AddHostedService<StockOutcomeConsumer>();
 // host that can still accept and serve orders; this one's failure is logged and waited out.
 builder.Services.AddHostedService<DeadLetterReplay>();
 
+// The backstop for the residual the two loops above cannot see: an outcome lost in transit leaves no
+// dead letter to replay, so this worker re-offers stranded Pending orders straight from the database.
+// It writes outbox rows only — publishing stays OutboxPublisher's job — and the same containment rule
+// as every loop here applies: nothing may escape ExecuteAsync, or a database blip stops a host that
+// can still accept and serve orders.
+builder.Services.AddHostedService<OrderTimeoutWorker>();
+
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<OrderingExceptionHandler>();
 
@@ -148,6 +155,12 @@ OutboxPublisher.RequireBrokerUrl(app.Configuration);
 // throw on first use, it produces a host that boots cleanly, reports healthy and rotates every delivery
 // forever without replaying one. So the three keys are validated here rather than defaulted.
 DeadLetterReplay.RequireReplaySettings(app.Configuration);
+
+// The timeout worker's turn at the same rule, and its failure mode is the replay loop's: a missing or
+// zero bound does not throw on first use, it produces a host that boots cleanly, reports healthy and
+// never re-offers anything — which for a backstop is indistinguishable from never having built one. So
+// all three keys are validated here rather than defaulted.
+OrderTimeoutWorker.RequireOrderTimeoutSettings(app.Configuration);
 
 // Correlation id first so failures raised by later middleware still carry it. The middleware also
 // makes the id ambient for every log line of the request, which is why it has to be out here — and

@@ -45,7 +45,7 @@ internal sealed class OrderingApiFactory(
     /// its own and starts a container for it.
     /// </summary>
     /// <remarks>
-    /// A backstop, not the mechanism. The three messaging hosted services are removed below, so the API
+    /// A backstop, not the mechanism. The four messaging hosted services are removed below, so the API
     /// collection never connects at all. Were one ever left running — or were this default changed to a
     /// reachable broker — it would fail loudly here rather than quietly reaching a broker on the
     /// developer's machine.
@@ -72,10 +72,11 @@ internal sealed class OrderingApiFactory(
         // two competing registrations behind — and is what makes the removal below possible at all.
         builder.ConfigureTestServices(services =>
         {
-            // Program.cs registers all three messaging loops, and the API collection must run none of
+            // Program.cs registers all four messaging loops, and the API collection must run none of
             // them. A publisher draining outbox rows behind these tests' back changes what they assert
-            // on, a consumer settling orders mid-test is the same problem in the other direction, and a
-            // replay worker republishing dead letters would move outcomes nothing here expects to move.
+            // on, a consumer settling orders mid-test is the same problem in the other direction, a
+            // replay worker republishing dead letters would move outcomes nothing here expects to move,
+            // and a timeout worker re-offering stranded orders would write rows these tests never placed.
             // Until this was explicit the isolation depended on the broker being unreachable — which
             // holds by accident, logs a warning per loop every five seconds, and would silently stop
             // holding the moment anyone gave this fixture a real broker. Same fix as StockApiFactory.
@@ -84,11 +85,13 @@ internal sealed class OrderingApiFactory(
             // deliberately and gets exactly one of each. OrderingMessagingFixture depends on that: it
             // re-adds the publisher and the consumer, and OutboxPublisherTests needs the publisher
             // running. The replay worker is not re-added there — the replay suite builds its own host.
+            // Neither is the timeout worker; OrderTimeoutWorkerTests builds its own for the same reason.
             foreach (var descriptor in services
                          .Where(d => d.ServiceType == typeof(IHostedService)
                                      && (d.ImplementationType == typeof(OutboxPublisher)
                                          || d.ImplementationType == typeof(StockOutcomeConsumer)
-                                         || d.ImplementationType == typeof(DeadLetterReplay)))
+                                         || d.ImplementationType == typeof(DeadLetterReplay)
+                                         || d.ImplementationType == typeof(OrderTimeoutWorker)))
                          .ToList())
             {
                 services.Remove(descriptor);

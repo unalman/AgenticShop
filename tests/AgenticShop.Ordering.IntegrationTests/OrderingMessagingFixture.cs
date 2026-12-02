@@ -52,6 +52,21 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
     /// </summary>
     internal const string ReplayCountHeaderName = "x-replay-count";
 
+    /// <summary>
+    /// A durable test queue bound to <c>agenticshop.orders/order.placed</c>, so the collection's
+    /// publisher can actually drain an <see cref="OrderPlaced"/> row instead of having every publish
+    /// returned by <c>mandatory: true</c>.
+    /// </summary>
+    /// <remarks>
+    /// Production topology deliberately has no such binding inside Ordering — Stock's consumer owns the
+    /// real one — but the timeout worker's re-offer rows must reach a queue some test can read, and a
+    /// fake Stock is not part of this fixture. It doubles as the liveness signal for the negative tests:
+    /// an aged canary order's event arriving here proves passes ran. Declared alongside the outcome
+    /// topology so a drift from the publisher's exchange declaration fails loudly, the same way
+    /// PRECONDITION_FAILED guards the outcome queues.
+    /// </remarks>
+    public const string OrderPlacedTestQueue = "ordering.integration-tests.order-placed";
+
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder(TestPostgreSql.Image)
         .WithDatabase(TestDatabaseName)
         .WithUsername("agenticshop")
@@ -139,6 +154,31 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
             autoDelete: false,
             arguments: null);
 
+        // Ordering's own exchange, declared with exactly the parameters OutboxPublisher uses — the same
+        // redeclaration-as-guard reasoning as above: a drift in durable or type answers
+        // PRECONDITION_FAILED and the suite fails rather than silently routing nothing.
+        await channel.ExchangeDeclareAsync(
+            exchange: OrderEventTopology.Exchange,
+            type: ExchangeType.Topic,
+            durable: true,
+            autoDelete: false,
+            arguments: null);
+
+        // See OrderPlacedTestQueue: without this binding every order.placed publish is returned by
+        // mandatory:true and the re-offer rows never drain, so the timeout suite could not observe one.
+        await channel.QueueDeclareAsync(
+            queue: OrderPlacedTestQueue,
+            durable: true,
+            exclusive: false,
+            autoDelete: false,
+            arguments: null);
+
+        await channel.QueueBindAsync(
+            queue: OrderPlacedTestQueue,
+            exchange: OrderEventTopology.Exchange,
+            routingKey: OrderEventTopology.OrderPlacedRoutingKey,
+            arguments: null);
+
         // The dead-letter queue and the work queue's dead-letter arguments are written out literally here
         // rather than shared with the consumer. That duplication is the guard described above: if the
         // consumer's arguments drift, this redeclaration answers PRECONDITION_FAILED and the suite fails
@@ -204,6 +244,7 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
 
         await channel.QueuePurgeAsync(StockEventTopology.OutcomeQueue);
         await channel.QueuePurgeAsync(StockEventTopology.OutcomeDeadLetterQueue);
+        await channel.QueuePurgeAsync(OrderPlacedTestQueue);
 
         Catalog.Reset();
     }
@@ -253,6 +294,117 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
         await db.SaveChangesAsync();
 
         return order;
+    }
+
+    /// <summary>
+    /// Moves an order's <c>placed_at_utc</c> back in time, so a test can make it old without waiting.
+    /// </summary>
+    /// <remarks>
+    /// Raw SQL because <see cref="Order.Create"/> stamps <c>DateTimeOffset.UtcNow</c> and the property
+    /// has no setter — ageing is a fixture capability, not a domain one, and widening the aggregate for
+    /// it would let production code mint orders with arbitrary placement times. Parameterised, never
+    /// interpolated. The timeout suite's whole subject is an order older than its threshold, so without
+    /// this helper every test there would be a five-minute test.
+    /// </remarks>
+    public async Task AgeOrderAsync(Guid orderId, DateTimeOffset placedAt)
+    {
+        using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrderingDbContext>();
+
+        await db.Database.ExecuteSqlRawAsync(
+            "UPDATE orders SET placed_at_utc = {0} WHERE id = {1}",
+            placedAt,
+            orderId);
+    }
+
+    /// <summary>
+    /// Sets an order's re-offer counter directly, so a test can start from a mid-schedule state.
+    /// </summary>
+    /// <remarks>
+    /// Raw SQL for the same reason as <see cref="AgeOrderAsync"/>: <c>ReofferCount</c> only moves
+    /// through <c>RecordReoffer</c>, which the worker owns. The bound and spacing tests need an order
+    /// that has already been re-offered N times without the suite running N passes to get there.
+    /// Leaving <c>updated_at_utc</c> null is the point — it keeps the row eligible-looking except for
+    /// the bound under test.
+    /// </remarks>
+    public async Task SetReofferCountAsync(Guid orderId, int count)
+    {
+        using var scope = CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrderingDbContext>();
+
+        await db.Database.ExecuteSqlRawAsync(
+            "UPDATE orders SET reoffer_count = {0} WHERE id = {1}",
+            count,
+            orderId);
+    }
+
+    /// <summary>
+    /// Waits for the <see cref="OrderPlaced"/> event of one particular order on the test queue.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Mirrors Stock's <c>ConsumeOutcomeAsync</c> shape — bounded wait, fail rather than return null —
+    /// but matches on the payload's <c>orderId</c>: several orders age at once in this collection (the
+    /// canary among them), and events are unordered relative to each other, so "the next message"
+    /// attributes nothing. A delivery for another order is nacked with requeue so a later or concurrent
+    /// waiter for *that* order still sees it; the queue is shared, and consuming past a message would
+    /// destroy the evidence another test needs.
+    /// </para>
+    /// <para>
+    /// <c>BasicGet</c> polling rather than a pushed consumer, so the helper exits cleanly when its
+    /// timeout fires: an event consumer registered on a channel closed by <c>WithChannelAsync</c> would
+    /// leave the broker redelivering into a dead subscription, and a negative test relies on this
+    /// returning <c>false</c> meaning "never published", not "published and lost by the reader".
+    /// </para>
+    /// </remarks>
+    public async Task<OrderPlaced?> ConsumeOrderPlacedAsync(Guid orderId)
+    {
+        var deadline = DateTimeOffset.UtcNow.Add(BrokerTimeout);
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            OrderPlaced? matched = null;
+            var taken = false;
+
+            await WithChannelAsync(async channel =>
+            {
+                var delivery = await channel.BasicGetAsync(OrderPlacedTestQueue, autoAck: false);
+
+                if (delivery is null)
+                {
+                    return;
+                }
+
+                taken = true;
+
+                var payload = JsonSerializer.Deserialize<OrderPlaced>(
+                    Encoding.UTF8.GetString(delivery.Body.ToArray()),
+                    OrderPlaced.JsonOptions);
+
+                if (payload is not null && payload.OrderId == orderId)
+                {
+                    matched = payload;
+                    await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false);
+                }
+                else
+                {
+                    // Somebody else's event — put it back for the test that is waiting on it.
+                    await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true);
+                }
+            });
+
+            if (matched is not null)
+            {
+                return matched;
+            }
+
+            if (!taken)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100));
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Publishes an outcome as Stock's outbox would, properties and header included.</summary>
