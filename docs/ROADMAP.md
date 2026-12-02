@@ -369,22 +369,39 @@ whole suite with `docker compose stop db`, all 505 green.
   age-multiple threshold, bounded; Stock's D19 catch arm republishes the committed answer without taking
   stock twice. The replay loops arrived first deliberately: they recover the two principal stranding
   causes without touching Stock's reserve path
-- Read models / projections — CQRS on the read side only, introduced when a real query needs it
+- *Deferred — doable later when earned:* read models / projections (CQRS on the read side only) —
+  introduced when a real query needs it. No read pressure exists at MVP size, so building it now is
+  ceremony; the condition that earns it is a query the current shape cannot serve
 - ~~Consumer-driven contract tests~~ **done as two-sided independent assertions (2026-12-02)** — the
   messaging contracts in both directions and the HTTP product read (Catalog `ProductResponseContractTests`
   ↔ Ordering `CatalogProductContractTests`), so services can evolve independently and a rename fails the
   side that moved. A Pact broker was deliberately not adopted: the property was wanted, not the machinery
   (`docs/DECISIONS.md` → "Consumer-driven contract tests without a pact broker")
-- Keyset paging, if any table has grown enough to care
+- *Deferred — doable later when earned:* keyset paging — if any table has grown enough to care. None
+  has at MVP size
+- *Deferred — doable later when earned:* DLQ retention / pruning — an exhausted delivery rotates forever
+  (D18, O23), so either queue grows without bound. A preservation-compatible retention policy is the
+  remaining residual; low urgency at MVP size, and D17's rejection of a blunt TTL/max-length still binds
+
+**Phase 3's earned items are done** (replay, timeout, contract tests). The remainder above is deferred
+until the problem is felt, not cut — each names the condition that earns it. The MVP target takes
+priority: Phase 4 (Kubernetes) is next.
 
 ---
 
 ## Phase 4 — Platform
 
-- YARP API gateway as the single entry point
-- Kubernetes: manifests → Helm/Kustomize, ingress, config and secrets
-- Service discovery and mTLS
-- k6 load testing; failure and chaos injection
+**Started 2026-12-02 with Kubernetes — the MVP target.** Raw manifests to a local kind cluster first;
+Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
+
+- Kubernetes: **in progress** — raw kubectl manifests deploying the three services, PostgreSQL (one
+  instance, three databases, per-service non-superuser roles) and RabbitMQ to a local kind cluster, a
+  migration Job (the services run Production; §4.4 confines `MigrateAsync` to Development, so the schema
+  is applied explicitly via EF migration bundles), ConfigMap/Secret config, NodePort access.
+  Helm/Kustomize and a real ingress come after the raw manifests work
+- YARP API gateway as the single entry point — deferred behind the base deploy
+- Service discovery and mTLS — deferred
+- k6 load testing; failure and chaos injection — deferred
 
 Note that Phase 4 is also where the Phase 0 trade-offs dissolve: one PostgreSQL container
 becomes three, `container_name` and the fixed host ports stop mattering, and `AllowedHosts` gets

@@ -1,0 +1,55 @@
+# Migration bundle image — one per service, parameterised like Dockerfile.service.
+#
+# WHY a separate image and a Job, not the service itself:
+#   AGENTS.md §4.4 confines MigrateAsync() to Development. A Production container therefore does NOT
+#   create its own schema. The production-correct way to apply migrations is `dotnet ef migrations
+#   bundle`: it compiles the migrations into a self-contained executable that applies them on demand,
+#   without the SDK and without touching the Development-only startup guard. A Kubernetes Job runs that
+#   executable once, to completion, before the service Deployment rolls out.
+#
+# The bundle does NOT connect to a database at build time — it only compiles the model and migrations —
+# so the localhost connection string in appsettings.Development.json is never dialled here. The build
+# stage sets Development so EF's design-time host finds that connection string and can build the model.
+# At RUN time the Job passes the real in-cluster connection string via --connection.
+#
+# Build context is the repository root, exactly like Dockerfile.service:
+#   docker build -f docker/Dockerfile.migrations --build-arg SERVICE=AgenticShop.Catalog -t agenticshop/catalog-migrations:local .
+ARG DOTNET_SDK_TAG=11.0
+ARG DOTNET_RUNTIME_DEPS_TAG=11.0
+
+FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_SDK_TAG} AS build
+ARG SERVICE
+WORKDIR /source
+
+# Design-time reads appsettings.Development.json for the connection string it needs to build the model.
+ENV ASPNETCORE_ENVIRONMENT=Development
+
+COPY global.json .editorconfig Directory.Build.props Directory.Build.targets Directory.Packages.props dotnet-tools.json ./
+COPY src/AgenticShop.Shared/AgenticShop.Shared.csproj src/AgenticShop.Shared/
+COPY src/${SERVICE}/${SERVICE}.csproj src/${SERVICE}/
+RUN dotnet restore src/${SERVICE}/${SERVICE}.csproj
+RUN dotnet tool restore
+
+COPY src/AgenticShop.Shared/ src/AgenticShop.Shared/
+COPY src/${SERVICE}/ src/${SERVICE}/
+
+# Self-contained linux-x64 so the runtime image needs no .NET install — runtime-deps carries only the
+# native libraries. --force overwrites a stale bundle from a cached layer.
+RUN dotnet ef migrations bundle \
+    --project src/${SERVICE}/${SERVICE}.csproj \
+    --startup-project src/${SERVICE}/${SERVICE}.csproj \
+    --self-contained -r linux-x64 \
+    -o /bundle/efbundle --force
+
+FROM mcr.microsoft.com/dotnet/runtime-deps:${DOTNET_RUNTIME_DEPS_TAG} AS final
+ARG SERVICE
+WORKDIR /bundle
+COPY --from=build /bundle/efbundle ./efbundle
+# The bundle re-runs the app's design-time host, which executes Program.cs's startup validation
+# (RequireBrokerUrl, RequireReplaySettings, RequireOrderTimeoutSettings, ...). Carry the base
+# appsettings.json so those required sections are present. It holds NO connection string and NO
+# secret by design (§7) — those still come from the environment the Job injects.
+COPY --from=build /source/src/${SERVICE}/appsettings.json ./appsettings.json
+RUN chmod +x ./efbundle
+# The Job overrides the connection string: efbundle --connection "Host=postgres;...".
+ENTRYPOINT ["./efbundle"]

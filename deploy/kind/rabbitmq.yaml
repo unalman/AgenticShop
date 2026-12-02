@@ -1,0 +1,96 @@
+# RabbitMQ for the local MVP — one broker, durable queues, no management plugin (mirrors compose).
+#
+# StatefulSet + PVC because Phase 2 declares DURABLE queues: a durable queue on an ephemeral pod loses
+# its contents on every restart, which would make redelivery and dead-letter behaviour impossible to
+# reason about. The named volume in compose becomes a PVC here.
+#
+# The broker user arrives with the administrator tag (the image's env bootstrap cannot create a scoped
+# one) — accepted for a throwaway local cluster, exactly as in compose, and a divergence to revisit the
+# moment the broker is reachable off-machine (i.e. the AWS leg).
+#
+# Topology (exchanges, queues, bindings) is declared by the applications at startup, not here: credentials
+# are infrastructure, topology is an application concern.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rabbitmq-secret
+  namespace: agenticshop
+type: Opaque
+stringData:
+  # LOCAL-ONLY published placeholders, identical to .env.example. Not secrets.
+  RABBITMQ_DEFAULT_USER: local_only_rabbit
+  RABBITMQ_DEFAULT_PASS: local_only_rabbit
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  namespace: agenticshop
+  labels:
+    app: rabbitmq
+spec:
+  selector:
+    app: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: 5672
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  namespace: agenticshop
+  labels:
+    app: rabbitmq
+spec:
+  serviceName: rabbitmq
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rabbitmq
+  template:
+    metadata:
+      labels:
+        app: rabbitmq
+    spec:
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4-alpine
+          ports:
+            - containerPort: 5672
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: RABBITMQ_DEFAULT_USER
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-secret
+                  key: RABBITMQ_DEFAULT_PASS
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+          readinessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping", "--timeout", "8"]
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 768Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: standard
+        resources:
+          requests:
+            storage: 1Gi

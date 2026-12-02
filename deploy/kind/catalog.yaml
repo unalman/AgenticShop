@@ -1,0 +1,88 @@
+# Catalog Deployment + Service. Applied AFTER catalog-migration completes (see deploy.ps1).
+#
+# Three concepts:
+#   Deployment   — declares the desired pod template; Kubernetes keeps replicas running and rolls
+#                  updates. Unlike a StatefulSet, pods are interchangeable and ephemeral, which is
+#                  right for a stateless API whose state lives in Postgres.
+#   Probes       — liveness (tcpSocket: is the process listening?) is deliberately NOT /health,
+#                  because Catalog's /health includes its own database check; using it for liveness
+#                  would restart the pod on a Postgres outage, which a restart cannot fix. readiness
+#                  (httpGet /health) gates traffic on the database being reachable. startupProbe gives
+#                  the boot a bounded grace before liveness/readiness take over.
+#   Service      — type NodePort gives a stable cluster DNS name (catalog:8080, which Ordering will
+#                  call) AND publishes nodePort 30081, which kind maps to host 5081.
+#
+# ASPNETCORE_ENVIRONMENT=Production: no auto-migration, no OpenAPI/Scalar, config from the Secret.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog
+  namespace: agenticshop
+  labels:
+    app: catalog
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: catalog
+  template:
+    metadata:
+      labels:
+        app: catalog
+    spec:
+      containers:
+        - name: catalog
+          image: agenticshop/catalog:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            - name: ASPNETCORE_HTTP_PORTS
+              value: "8080"
+            - name: ConnectionStrings__Catalog
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-secret
+                  key: ConnectionStrings__Catalog
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            failureThreshold: 30
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog
+  namespace: agenticshop
+  labels:
+    app: catalog
+spec:
+  type: NodePort
+  selector:
+    app: catalog
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30081

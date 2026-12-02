@@ -1,0 +1,75 @@
+# AgenticShop on local Kubernetes (kind)
+
+The MVP deployed to a local [kind](https://kind.sigs.k8s.io/) cluster — Kubernetes nodes running as
+Docker containers with a real kubelet, the CI/conformance-standard local cluster. This is the first leg
+of Phase 4; the second leg deploys the same shape to AWS EKS.
+
+## Run it
+
+From the repository root, in a fresh terminal (Docker running, `kind` and `kubectl` installed):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/deploy.ps1   # build + load + apply
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/smoke.ps1    # end-to-end order flow
+```
+
+`deploy.ps1` is idempotent: it creates the cluster if absent, rebuilds and reloads the images, and
+re-applies everything in dependency order. Teardown: `kind delete cluster --name agenticshop`.
+
+Services reach the host on the same ports compose uses — **5081 Catalog, 5082 Stock, 5083 Ordering** —
+so `http/*.http` works unchanged.
+
+## What is deployed
+
+| Workload | Kind | Why this kind |
+|---|---|---|
+| Postgres | StatefulSet + PVC | durable data; one instance, three databases, per-service non-superuser roles (`init-dbs.sh` reused as a ConfigMap) |
+| RabbitMQ | StatefulSet + PVC | durable queues survive a restart; no management plugin |
+| Catalog / Stock / Ordering | Deployment + NodePort Service | stateless APIs; state lives in Postgres |
+| per-service migration | Job (run-once) | applies the schema before the service starts |
+
+## The concepts, and why each choice
+
+**Namespace** (`agenticshop`) groups every resource so the whole MVP lists/deletes as a unit. It is a
+naming scope, not a security boundary — isolation would need RBAC/NetworkPolicy, neither in this MVP.
+
+**Secret vs ConfigMap.** Credentials (DB passwords, broker URL) are Secrets; the Postgres init script is
+a ConfigMap. Both inject as env vars or volumes. The values here are the **same published local-only
+placeholders as `.env.example`** — not real secrets. A real deployment supplies them from a secret store.
+
+**StatefulSet vs Deployment.** Postgres and RabbitMQ need durable storage and stable identity, so they
+are StatefulSets with a `volumeClaimTemplates` PVC (kind's `standard` local-path StorageClass). The APIs
+are interchangeable and ephemeral, so they are Deployments.
+
+**Service DNS.** Each workload gets a stable cluster-internal name (`postgres`, `rabbitmq`, `catalog`).
+A pod's IP changes when it is rescheduled; the Service name does not. Connection strings use `Host=postgres`,
+Ordering calls `http://catalog:8080` — the *container* port, not the host-published 5081.
+
+**Migration Job, and why Production needs it.** `AGENTS.md` §4.4 confines `MigrateAsync()` to Development,
+so a Production container does **not** create its own schema. `docker/Dockerfile.migrations` builds an
+**EF Core migration bundle** — a self-contained executable that applies migrations without the SDK and
+without touching the startup guard. A Kubernetes **Job** runs it once, to completion, before the Deployment
+rolls out (`deploy.ps1` waits for `Complete`). Two measured gotchas:
+- The bundle **re-runs the app's design-time host** at startup, so `Program.cs`'s startup validation fires
+  *before* `--connection` is applied. The Job must inject the real config key `ConnectionStrings__<Service>`
+  as an env var (and, for Stock/Ordering, `RabbitMq__Url` and Ordering's `Services__Catalog__BaseUrl`).
+- The bundle image carries the base `appsettings.json` so the Replay/OrderTimeout bounds validation finds
+  them. That file holds no connection string and no secret by design (§7).
+
+**Probes — liveness ≠ readiness.** Liveness is `tcpSocket` (is the process listening?), readiness is
+`httpGet /health` (the service's own database check). `/health` is deliberately **not** used for liveness:
+it includes the DB check, so a Postgres outage would restart the pod — which a restart cannot fix. A
+`startupProbe` gives the boot a bounded grace. Ordering also exposes `/health/ready` (probes Catalog), but
+K8s readiness uses `/health`, not `/health/ready`: gating traffic on a downstream would pull Ordering out
+of rotation for an outage it can partially survive (reads and 202 placements still work). `/health/ready`
+stays an operator signal.
+
+**NodePort + extraPortMappings.** A kind node is a container, so a NodePort inside it is not reachable from
+the host. `kind-config.yaml` maps host 5081-5083 → node 30081-30083. Each Service is `type: NodePort`, giving
+both cluster DNS and host access.
+
+## What this MVP deliberately does not have
+
+No authentication (the APIs are unauthenticated — fine on a throwaway local cluster, **required before any
+off-machine exposure**, i.e. the AWS leg). No ingress controller, no YARP gateway, no mTLS, no TLS. One
+Postgres instance, not three. `AllowedHosts` is still `*`. These are the next Phase 4 steps.

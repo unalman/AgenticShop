@@ -1,0 +1,81 @@
+# Stock Deployment + Service. Applied AFTER stock-migration completes.
+# Same probe pattern as Catalog: liveness tcpSocket (process up), readiness /health (own DB check).
+# Stock is a leaf service — /health only, no /health/ready. NodePort 30082 → host 5082.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stock
+  namespace: agenticshop
+  labels:
+    app: stock
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: stock
+  template:
+    metadata:
+      labels:
+        app: stock
+    spec:
+      containers:
+        - name: stock
+          image: agenticshop/stock:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            - name: ASPNETCORE_HTTP_PORTS
+              value: "8080"
+            - name: ConnectionStrings__Stock
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: ConnectionStrings__Stock
+            - name: RabbitMq__Url
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: RabbitMq__Url
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            failureThreshold: 30
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stock
+  namespace: agenticshop
+  labels:
+    app: stock
+spec:
+  type: NodePort
+  selector:
+    app: stock
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30082

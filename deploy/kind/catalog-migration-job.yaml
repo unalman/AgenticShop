@@ -1,0 +1,52 @@
+# Catalog's connection string (a Secret) and the one-shot migration Job that applies its schema.
+#
+# WHY a Job before the Deployment: the service runs Production, where §4.4's MigrateAsync does not
+# fire, so nothing creates the schema at startup. This Job runs the EF migration bundle once, to
+# completion, against the in-cluster Postgres. deploy.ps1 waits for it to Complete before rolling out
+# the Deployment, so Catalog never serves a query against an empty database.
+#
+# The bundle's ENTRYPOINT is ./efbundle; the Job overrides the command to pass --connection from the
+# Secret, so the credential is injected rather than written into the manifest. The value is the same
+# published local-only placeholder as .env.example — not a real secret.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: catalog-secret
+  namespace: agenticshop
+type: Opaque
+stringData:
+  # LOCAL-ONLY published placeholder, identical to .env.example. Host=postgres is the in-cluster
+  # Service DNS name, not localhost — inside a pod localhost is the pod itself.
+  ConnectionStrings__Catalog: "Host=postgres;Port=5432;Database=agenticshop_catalog;Username=catalog_svc;Password=local_only_catalog"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: catalog-migration
+  namespace: agenticshop
+  labels:
+    app: catalog
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: catalog
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: agenticshop/catalog-migrations:local
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args: ['./efbundle --connection "$ConnectionStrings__Catalog"']
+          env:
+            # The bundle re-runs the design-time host at startup, and Program.cs validates
+            # ConnectionStrings:Catalog BEFORE --connection is applied. So the real config key must be
+            # present as an env var, not just passed as a bundle argument. .NET reads
+            # ConnectionStrings__Catalog as ConnectionStrings:Catalog.
+            - name: ConnectionStrings__Catalog
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-secret
+                  key: ConnectionStrings__Catalog

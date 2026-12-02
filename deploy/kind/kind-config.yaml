@@ -1,0 +1,23 @@
+# kind cluster for the local AgenticShop MVP.
+#
+# kind runs each Kubernetes node as a Docker container with a real kubelet inside, which is why
+# it behaves like a production cluster rather than a simulation. One control-plane node is enough
+# for an MVP test; it is untainted after creation so it also schedules workloads (see deploy/kind/README).
+#
+# extraPortMappings publish the three services' NodePorts on the host's 5081-5083 — the same ports
+# docker-compose and launchSettings use, so http/*.http works unchanged against the cluster. A kind
+# node is a container, so a NodePort inside it is not reachable from the host without this mapping.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30081
+        hostPort: 5081
+        protocol: TCP
+      - containerPort: 30082
+        hostPort: 5082
+        protocol: TCP
+      - containerPort: 30083
+        hostPort: 5083
+        protocol: TCP

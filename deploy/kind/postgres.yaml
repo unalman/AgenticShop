@@ -1,0 +1,121 @@
+# PostgreSQL for the local MVP — one instance, three databases, per-service non-superuser roles.
+# This mirrors docker-compose exactly: the same init-dbs.sh bootstraps the roles and databases and
+# enforces isolation (REVOKE ALL FROM PUBLIC), so Catalog physically cannot reach Stock's database.
+#
+# Three Kubernetes concepts here:
+#   Secret      — credentials, injected as env vars. The values are the SAME published local-only
+#                 placeholders as .env.example, not real secrets. A real deployment supplies these
+#                 from a secret store, never from a committed manifest.
+#   StatefulSet — a workload with stable identity and its own persistent volume per replica. Postgres
+#                 needs durable data, so a Deployment (ephemeral pods) would lose it on every restart.
+#   Service     — a stable DNS name (postgres) and cluster-internal load balancing. The services
+#                 connect with Host=postgres, not an IP that changes when a pod is rescheduled.
+#
+# The init ConfigMap (postgres-init) is created from docker/postgres/init-dbs.sh by deploy.ps1, so the
+# script stays single-source. It runs only when the data volume is empty, exactly as in compose.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-secret
+  namespace: agenticshop
+type: Opaque
+stringData:
+  # LOCAL-ONLY published placeholders, identical to .env.example. Not secrets.
+  POSTGRES_PASSWORD: local_only_bootstrap
+  CATALOG_DB_PASSWORD: local_only_catalog
+  STOCK_DB_PASSWORD: local_only_stock
+  ORDERING_DB_PASSWORD: local_only_ordering
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: agenticshop
+  labels:
+    app: postgres
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: agenticshop
+  labels:
+    app: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: agenticshop
+            - name: POSTGRES_DB
+              value: agenticshop_catalog
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            - name: CATALOG_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: CATALOG_DB_PASSWORD
+            - name: STOCK_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: STOCK_DB_PASSWORD
+            - name: ORDERING_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: ORDERING_DB_PASSWORD
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U agenticshop -d agenticshop_catalog"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: init
+          configMap:
+            name: postgres-init
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: standard
+        resources:
+          requests:
+            storage: 1Gi

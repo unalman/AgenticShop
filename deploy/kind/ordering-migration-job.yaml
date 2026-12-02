@@ -1,0 +1,52 @@
+# Ordering's connection string + broker URL (Secret) and its one-shot migration Job.
+# Ordering's startup validates the most: connection string, Catalog base URL, broker URL, the Replay
+# bounds and the OrderTimeout bounds. The bundle re-runs all of it, so the Job injects the connection
+# string, broker URL and Catalog base URL; the Replay/OrderTimeout bounds come from the appsettings.json
+# carried in the bundle image.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ordering-secret
+  namespace: agenticshop
+type: Opaque
+stringData:
+  # LOCAL-ONLY published placeholders, identical to .env.example.
+  ConnectionStrings__Ordering: "Host=postgres;Port=5432;Database=agenticshop_ordering;Username=ordering_svc;Password=local_only_ordering"
+  RabbitMq__Url: "amqp://local_only_rabbit:local_only_rabbit@rabbitmq:5672/"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ordering-migration
+  namespace: agenticshop
+  labels:
+    app: ordering
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: ordering
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: agenticshop/ordering-migrations:local
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args: ['./efbundle --connection "$ConnectionStrings__Ordering"']
+          env:
+            - name: ConnectionStrings__Ordering
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: ConnectionStrings__Ordering
+            - name: RabbitMq__Url
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: RabbitMq__Url
+            # Not a secret — the in-cluster DNS name of Catalog's Service. Ordering resolves every
+            # order line against Catalog mid-placement, so startup requires this base URL.
+            - name: Services__Catalog__BaseUrl
+              value: "http://catalog:8080"

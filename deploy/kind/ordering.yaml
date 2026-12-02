@@ -1,0 +1,92 @@
+# Ordering Deployment + Service. Applied AFTER ordering-migration completes.
+#
+# Probe choice worth understanding: Ordering DOES expose /health/ready (it probes Catalog), but K8s
+# readiness uses /health, NOT /health/ready. /health/ready goes unready when Catalog is down — yet
+# Ordering can still serve reads and accept orders (202 Pending) without Catalog; only placement's
+# line-resolution needs it. Gating K8s readiness on a downstream would pull Ordering out of the Service
+# for an outage it can partially survive — the exact conflation the two endpoints exist to prevent
+# (AGENTS.md §8). So: liveness tcpSocket, readiness /health (own DB). /health/ready stays an operator
+# signal, not a traffic gate.
+#
+# NodePort 30083 → host 5083. Services__Catalog__BaseUrl is the in-cluster DNS name, port 8080 (the
+# container port, not the 5081 published on the host — unreachable from inside the cluster).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ordering
+  namespace: agenticshop
+  labels:
+    app: ordering
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ordering
+  template:
+    metadata:
+      labels:
+        app: ordering
+    spec:
+      containers:
+        - name: ordering
+          image: agenticshop/ordering:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            - name: ASPNETCORE_HTTP_PORTS
+              value: "8080"
+            - name: ConnectionStrings__Ordering
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: ConnectionStrings__Ordering
+            - name: RabbitMq__Url
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: RabbitMq__Url
+            - name: Services__Catalog__BaseUrl
+              value: "http://catalog:8080"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            failureThreshold: 30
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ordering
+  namespace: agenticshop
+  labels:
+    app: ordering
+spec:
+  type: NodePort
+  selector:
+    app: ordering
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30083

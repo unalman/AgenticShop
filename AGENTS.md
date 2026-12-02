@@ -214,7 +214,7 @@ each deferral, including the few with no assigned phase: `docs/DECISIONS.md`.
 
 **Still deferred — do not add:**
 
-**Authentication / authorization · Kubernetes / Helm · API gateway (YARP) ·
+**Authentication / authorization · API gateway (YARP) ·
 CQRS · DDD tactical patterns · event sourcing.**
 
 Also do not add at this size: a cache (Redis or otherwise), repository or service layers, an
@@ -257,6 +257,11 @@ under a new message id after an age-multiple threshold, bounded; Stock's **D19**
 the committed answer for such a re-offer without taking stock twice. Consumer retry stays deferred. **The saga left the plan rather than the phase** (Ordering **O22**): its three
 jobs lost their subject when the confirm phase was deleted, and no later phase reintroduces one. Do not
 add it. Nothing else on the list above has been unblocked.
+
+**Now permitted, because Phase 4 has started:** **Kubernetes / Helm** — raw manifests deploying the
+three services, PostgreSQL and RabbitMQ to a local kind cluster, with a migration Job; the services run
+Production, where §4.4's Development-only `MigrateAsync` does not apply, so the schema is applied
+explicitly. YARP, mTLS, service discovery and load/chaos testing stay deferred behind it.
 
 Three of those carry a rule that is easy to get wrong, and only one of them is fully test-guarded.
 **A health check that calls another service must carry the `ready` tag**, or it lands on `/health` and

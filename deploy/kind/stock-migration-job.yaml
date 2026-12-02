@@ -1,0 +1,48 @@
+# Stock's connection string + broker URL (Secret) and its one-shot migration Job.
+# Stock's startup validates BOTH the connection string and the broker URL (OutboxPublisher.RequireBrokerUrl),
+# and the bundle re-runs that validation, so the Job injects both. The Replay bounds come from the
+# appsettings.json carried in the bundle image.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: stock-secret
+  namespace: agenticshop
+type: Opaque
+stringData:
+  # LOCAL-ONLY published placeholders, identical to .env.example. Host=postgres / rabbitmq are the
+  # in-cluster Service DNS names.
+  ConnectionStrings__Stock: "Host=postgres;Port=5432;Database=agenticshop_stock;Username=stock_svc;Password=local_only_stock"
+  RabbitMq__Url: "amqp://local_only_rabbit:local_only_rabbit@rabbitmq:5672/"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: stock-migration
+  namespace: agenticshop
+  labels:
+    app: stock
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: stock
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: agenticshop/stock-migrations:local
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args: ['./efbundle --connection "$ConnectionStrings__Stock"']
+          env:
+            - name: ConnectionStrings__Stock
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: ConnectionStrings__Stock
+            - name: RabbitMq__Url
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: RabbitMq__Url

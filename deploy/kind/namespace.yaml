@@ -1,0 +1,10 @@
+# Every AgenticShop resource lives in one namespace, so the whole MVP can be listed, quoted or
+# deleted as a unit: kubectl get all -n agenticshop, kubectl delete namespace agenticshop.
+# A namespace is a naming scope, not a security boundary — RBAC and NetworkPolicy are what isolate
+# workloads, and neither is part of this MVP.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agenticshop
+  labels:
+    app.kubernetes.io/part-of: agenticshop
