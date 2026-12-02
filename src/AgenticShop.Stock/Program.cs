@@ -53,6 +53,11 @@ builder.Services.AddExceptionHandler<StockExceptionHandler>();
 builder.Services.AddHostedService<OrderPlacedConsumer>();
 builder.Services.AddHostedService<OutboxPublisher>();
 
+// Recovery for what the consumer could not process. Separate from the consumer's own bounded requeue:
+// that one retries a transient conflict inside a delivery, this one replays a delivery that already
+// exhausted it and was dead-lettered. Same rule as the other two — nothing may escape ExecuteAsync.
+builder.Services.AddHostedService<DeadLetterReplay>();
+
 // Liveness, answered by the one dependency this service owns. Same shape as Catalog, which carries
 // the full reasoning; see docs/ARCHITECTURE.md §4.10.
 builder.Services
@@ -74,6 +79,10 @@ RequireConnectionString(app.Configuration);
 // is wrong. This validates the configuration, not the connection — Stock must still start with the
 // broker down, because unacknowledged deliveries are redelivered and unpublished rows wait.
 OutboxPublisher.RequireBrokerUrl(app.Configuration);
+
+// And for the replay bounds. A missing MaxAttempts would otherwise default to something that rotates
+// every delivery and replays none — a loop that looks alive and recovers nothing.
+DeadLetterReplay.RequireReplaySettings(app.Configuration);
 
 // Correlation id first so failures raised by later middleware still carry it. The middleware also
 // makes the id ambient for every log line of the request, which is why it has to be out here.

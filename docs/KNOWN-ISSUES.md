@@ -228,12 +228,14 @@ the message anyway, requeueing loops forever filling the log, and `AGENTS.md` §
 queues on the grounds that each "needs a consumer to be for". There are consumers now, so that reasoning
 expired before the item was picked up.
 
-**Nothing replays the dead-letter queue, and nothing prunes it.** *Medium · Phase 3.* A dead-lettered
-delivery is preserved and inspectable, which is the whole gain — but it is not self-healing. The order
-it answers stays `Pending` until a human republishes the body, and there is no worker to do it. Nor is
-there retention: the queue grows without bound, exactly as `outbox_messages` does. A TTL or a max length
-would discard the deliveries this exists to keep, so both are deliberately absent rather than
-overlooked.
+**Ordering's dead-letter queue has nothing replaying it, and neither queue is pruned.** *Medium ·
+Phase 3.* Stock's queue gained a bounded replay worker (**D18**): a dead-lettered `OrderPlaced` is
+republished under its original message id, up to a configured attempt limit and minimum age, so that
+cause of a stranded order self-heals. Ordering's `ordering.stock-outcomes.dlq` still waits for a human —
+the worker is per-service and its copy is not built. Nor is there retention on either: an exhausted
+delivery rotates forever, so the queue grows without bound, exactly as `outbox_messages` does. A TTL or
+a max length would discard the deliveries this exists to keep, so both are deliberately absent rather
+than overlooked.
 
 **The double-loss and generic-fault dead-letter paths are not deterministically tested.** *Low.* Of
 Stock's three paths only the malformed one is reached directly, and of Ordering's five only three
@@ -265,11 +267,11 @@ being hypothetical when the synchronous path was deleted**: every order is now w
 depends on an outcome event to settle, so this is the live failure mode of the design rather than a
 corner of it. If Stock's consumer cannot process a message — which it does after losing the
 `stock_items` concurrency race twice — the delivery is now **dead-lettered rather than discarded**
-(Stock **D17**), so the body survives and is replayable; but nothing replays it, Ordering never hears,
-and the order is still stranded. The same holds if the outcome is lost on the way back, or if Ordering
-dead-letters it (**O21**). Nothing resolves it: there is no
-timeout, no poller and no worker other than the two message pumps. Accepted rather than overlooked,
-because the fix is Phase 3's reservation-expiry worker and building a timer now would be the
+(Stock **D17**), so the body survives and is replayable — and Stock's replay worker (**D18**) now does
+replay it, within its bounds, so that cause self-heals. What still strands the order is an outcome lost
+on the way back, or one Ordering dead-letters (**O21**): Ordering's queue has no replay copy yet.
+Nothing resolves those: there is no timeout and no poller. Accepted rather than overlooked,
+because the fix is Phase 3's reservation-expiry worker; the replay loop that arrived first is the
 repository's first piece of scheduling machinery. Until then a stranded order is findable by query
 (`status = 'Pending'` and `updated_at_utc IS NULL`, which is why that column is nullable rather than
 defaulted to the placement time) but not self-healing. **What the dead-letter queues changed is the

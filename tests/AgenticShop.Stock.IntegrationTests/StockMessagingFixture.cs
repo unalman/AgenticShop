@@ -52,6 +52,13 @@ public sealed class StockMessagingFixture : IAsyncLifetime
 
     private static readonly TimeSpan BrokerTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// The header <c>DeadLetterReplay</c> owns. Literal rather than <c>DeadLetterReplay.ReplayCountHeader</c>
+    /// because that const is <c>internal</c> to the product assembly and this test assembly has no
+    /// <c>InternalsVisibleTo</c>; a drift shows up as every replay test failing at once, not as silence.
+    /// </summary>
+    internal const string ReplayCountHeaderName = "x-replay-count";
+
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder(TestPostgreSql.Image)
         .WithDatabase(TestDatabaseName)
         .WithUsername("agenticshop")
@@ -298,6 +305,124 @@ public sealed class StockMessagingFixture : IAsyncLifetime
                 delivered.TrySetResult((
                     Encoding.UTF8.GetString(args.Body.ToArray()),
                     args.BasicProperties.MessageId));
+
+                return Task.CompletedTask;
+            };
+
+            await channel.BasicConsumeAsync(
+                queue: StockEventTopology.OrderPlacedDeadLetterQueue,
+                autoAck: true,
+                consumer: consumer);
+
+            using var cts = new CancellationTokenSource(BrokerTimeout);
+            await using var registration = cts.Token.Register(() => delivered.TrySetCanceled(cts.Token));
+
+            await delivered.Task.WaitAsync(cts.Token);
+        });
+
+        return await delivered.Task;
+    }
+
+    /// <summary>
+    /// Places a delivery directly in the dead-letter queue with a <b>crafted</b> <c>x-death</c> header,
+    /// as if the consumer had just nack'd it, so the replay worker can be tested without first driving
+    /// a real failure through the work queue.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The crafted entry carries <c>count</c>, <c>reason</c>, <c>queue</c>, <c>time</c>, <c>exchange</c>
+    /// and <c>routing-keys</c> — exactly the fields <c>DeadLetterReplay</c> reads. <c>time</c> is an
+    /// <see cref="AmqpTimestamp"/>, not a <c>DateTime</c>: measured against a real broker, that is the
+    /// shape the arriving header has, and a <c>DateTime</c> here would let the test pass against a parse
+    /// the production code cannot perform.
+    /// </para>
+    /// <para>
+    /// <b>A crafted <c>x-death</c> is only valid where no real dead-lettering follows.</b> Measured
+    /// against a real broker: on dead-lettering it <i>replaces</i> an <c>x-death</c> entry whose
+    /// <c>queue</c> does not match the queue being dead-lettered from, so anything asserted about these
+    /// values after such a hop describes the broker's entry, not this one. Where a test does trigger a
+    /// real dead-lettering, assert on <c>x-replay-count</c> (which the worker owns and which survives)
+    /// and on the broker's own resulting <c>x-death</c>.
+    /// </para>
+    /// <para>
+    /// <c>x-replay-count</c> is set only when supplied; absent means "never replayed", which is the state
+    /// of a first real dead-lettering.
+    /// </para>
+    /// </remarks>
+    public async Task InjectDeadLetterAsync(
+        string body,
+        string? messageId,
+        string exchange,
+        string routingKey,
+        DateTimeOffset deathTime,
+        long? replayCount = null)
+    {
+        await WithChannelAsync(async channel =>
+        {
+            var death = new Dictionary<string, object?>
+            {
+                ["count"] = 1L,
+                ["reason"] = "rejected",
+                ["queue"] = StockEventTopology.OrderPlacedDeadLetterQueue,
+                ["time"] = new AmqpTimestamp(deathTime.ToUnixTimeSeconds()),
+                ["exchange"] = exchange,
+                ["routing-keys"] = new List<object?> { routingKey }
+            };
+
+            var headers = new Dictionary<string, object?>
+            {
+                ["x-death"] = new List<object?> { death }
+            };
+
+            if (replayCount is not null)
+            {
+                headers[ReplayCountHeaderName] = replayCount.Value;
+            }
+
+            var properties = new BasicProperties
+            {
+                MessageId = messageId,
+                ContentType = "application/json",
+                DeliveryMode = DeliveryModes.Persistent,
+                Headers = headers
+            };
+
+            // The default exchange routes by queue name — the same mechanism that put a real
+            // dead-lettered delivery here.
+            await channel.BasicPublishAsync(
+                exchange: "",
+                routingKey: StockEventTopology.OrderPlacedDeadLetterQueue,
+                mandatory: true,
+                basicProperties: properties,
+                body: Encoding.UTF8.GetBytes(body));
+        });
+    }
+
+    /// <summary>
+    /// Waits for one dead-lettered delivery and returns its body, AMQP message id and headers.
+    /// </summary>
+    /// <remarks>
+    /// Same contract as <see cref="ConsumeDeadLetterAsync"/> plus the headers, which is what lets a test
+    /// read <c>x-replay-count</c> and the broker's own <c>x-death</c> after a real dead-lettering. Left
+    /// as a separate helper rather than changing the existing one, because three suites already call it.
+    /// </remarks>
+    public async Task<(string Body, string? MessageId, IDictionary<string, object?>? Headers)>
+        ConsumeDeadLetterWithHeadersAsync()
+    {
+        var delivered = new TaskCompletionSource<(string, string?, IDictionary<string, object?>?)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await WithChannelAsync(async channel =>
+        {
+            var consumer = new AsyncEventingBasicConsumer(channel);
+
+            consumer.ReceivedAsync += (_, args) =>
+            {
+                // The body memory belongs to the library and is only valid inside the callback.
+                delivered.TrySetResult((
+                    Encoding.UTF8.GetString(args.Body.ToArray()),
+                    args.BasicProperties.MessageId,
+                    args.BasicProperties.Headers));
 
                 return Task.CompletedTask;
             };

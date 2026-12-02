@@ -301,10 +301,10 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
   into `stock.order-placed.dlq` and `ordering.stock-outcomes.dlq`, reached through the default exchange
   with an explicit dead-letter routing key. Stock **D17** · Ordering **O21**. Nothing is discarded
   silently any more, and a conservation assertion in each suite pins that every published message ends
-  as an inbox row or a dead-letter entry. **Still open, and deliberately not bundled:** retry policies
-  need scheduling machinery this repository does not have, and nothing replays or prunes either queue —
-  a dead-lettered outcome still leaves its order `Pending` until a human republishes the body. Both
-  belong with Phase 3's worker.
+  as an inbox row or a dead-letter entry. **Still open at closure, and deliberately not bundled:** retry
+  policies needed scheduling machinery this repository did not have, and nothing replayed or pruned
+  either queue. Phase 3's first increment built Stock's bounded replay worker (**D18**); Ordering's
+  queue still waits for a human, and neither queue is pruned.
 - ~~Closes the dual-write orphan residual: a process death mid-confirm currently leaves Stock holding
   reservations for an order row that was never written.~~ **Closed (2026-10-23).** Closed, not mitigated.
   The order row is now written *first*, as `Pending`, in the same transaction as the `OrderPlaced` outbox
@@ -338,9 +338,11 @@ becoming all-or-nothing.
 
 - *An order accepted and never settled.* The dual-write orphan is closed, but this milder exposure
   replaced it. A dead-lettered delivery is now preserved rather than discarded, so the evidence
-  survives — nothing replays it, so the order still waits. Phase 3's worker.
-- *Retry policies, and pruning either dead-letter queue.* Both need scheduling machinery this
-  repository does not have. Phase 3.
+  survives. Stock's dead-letter queue is now replayed by a bounded worker (**D18**); a dead-lettered
+  *outcome* in Ordering's queue still waits for a human, and an outcome lost in transit still strands
+  the order. Phase 3's remaining workers.
+- *Retry policies, and pruning either dead-letter queue.* The replay loop (**D18**) brought the first
+  scheduling machinery; a retention policy and consumer retry are still unbuilt. Phase 3.
 - *The double-loss and generic-fault dead-letter paths are not deterministically tested.* They need a
   seam in the consumer. Recorded in `KNOWN-ISSUES.md` rather than papered over with a flaky race.
 - *Consumer-owned contract drift.* Stock and Ordering hold independent assertions on one wire format
@@ -355,11 +357,16 @@ whole suite with `docker compose stop db`, all 505 green.
 
 ## Phase 3 — Data and scale
 
+- ~~Dead-letter replay worker~~ **done for Stock (2026-12-02, D18)** — the repository's first
+  scheduling machinery: bounded attempts, a minimum age, rotation instead of discard, and a
+  worker-owned `x-replay-count` header because the broker's `x-death.count` was measured not to
+  increment across a replay. Ordering's copy is next; pruning either queue is still open
 - Reservation-expiry background worker (the `ExpiresAtUtc` concept deliberately skipped in Phase 0).
   **Its job changed when the confirm phase was deleted:** there is no compensation release left to
-  fail, so what it is for now is the two residuals Phase 2 left — an order accepted and never settled,
-  and a dead-letter queue nothing replays or prunes. It is this repository's first piece of scheduling
-  machinery, which is why retry policies and DLQ retention were not bundled into Phase 2
+  fail, so what it is for now is the residual the replay workers cannot reach — an order accepted and
+  never settled with no dead-lettered evidence anywhere, which needs Stock order-level idempotency
+  first. The replay loop arrived before it deliberately: it recovers the two principal stranding
+  causes without touching Stock's reserve path
 - Read models / projections — CQRS on the read side only, introduced when a real query needs it
 - Consumer-driven contract tests (Pact), so services can evolve independently — the answer to
   Ordering's consumer-owned contracts drifting silently

@@ -87,7 +87,9 @@ public sealed class TestHostIsolationTests(StockApiFixture fixture)
 
         hosted.Should().NotContain(
             service => service.GetType() == typeof(OrderPlacedConsumer)
-                       || service.GetType() == typeof(OutboxPublisher),
-            "a background loop writing the rows these tests assert on is a race, not a test");
+                       || service.GetType() == typeof(OutboxPublisher)
+                       || service.GetType() == typeof(DeadLetterReplay),
+            "a background loop writing the rows these tests assert on is a race, not a test — and the " +
+            "replay loop drains the dead-letter queue the dead-letter tests count");
     }
 }

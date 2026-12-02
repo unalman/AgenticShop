@@ -347,11 +347,82 @@ human republishes the body; a worker is Phase 3, and a TTL or max length would d
 this exists to keep. Those residuals are in `../../../docs/KNOWN-ISSUES.md`, along with the fact that the
 double-loss path is not deterministically tested.
 
+**Revised 2026-12-02, the same day.** The replay worker arrived — **D18**. Stock's dead-letter queue is
+now advanced by a bounded loop rather than waiting for a human; Ordering's still waits. Pruning remains
+absent, and an exhausted delivery now rotates forever, which keeps the retention residual live.
+
 **The migration this forces.** An existing `stock.order-placed` queue was declared without these
 arguments, and AMQP answers a redeclaration with different arguments as `PRECONDITION_FAILED` and closes
 the channel — so the consumer crash-loops against a broker whose volume predates this change. The queue
 has to be deleted (`rabbitmqctl delete_queue`), which discards whatever is queued in it. Testcontainers
 starts a fresh broker per collection, so the suite is unaffected.
+
+## D18 · Bounded dead-letter replay, with a worker-owned attempt counter
+
+**Added 2026-12-02, Phase 3's first increment.**
+
+**Decision.** `DeadLetterReplay` polls `stock.order-placed.dlq` every `Replay:IntervalSeconds` and takes
+up to 20 deliveries a pass with `BasicGet` — no long-lived subscriber, so a test can assert on the
+queue's depth without racing the loop, and a pass is bounded instead of driven by the broker's push
+rate. Each delivery is republished to the exchange and routing key the broker's `x-death` header names,
+with the AMQP `MessageId`, body and headers preserved and an `x-replay-count` header incremented. A
+delivery at `Replay:MaxAttempts`, younger than `Replay:MinAgeSeconds`, or carrying no readable `x-death`
+is **rotated** — republished to the tail of the same queue and acknowledged — rather than replayed,
+parked or discarded. All three bounds are required configuration, validated at startup the way the
+connection string and broker URL are; a defaulted `MaxAttempts` of zero would be a loop that silently
+never replays.
+
+**Why the message id is preserved.** The inbox keys on it (D16). Replaying under a fresh id would defeat
+the dedup and let a delivery that had in fact been processed take the stock twice. A replay is the same
+message offered again, not a new order event — so the id, the body and the origin headers travel
+unchanged, and only the replay count is added.
+
+**Measured against a real broker, and it contradicted the first design.** The first design read the
+attempt limit from the broker's `x-death.count`. A probe against a real RabbitMQ 4
+(`scratch/xdeathprobe/`, kept untracked) showed that after a manual republish and a second *real*
+dead-lettering the count stayed at **1** while `time` did update — a limit read from it would never
+fire, and a poison delivery would replay forever. Three further measurements shaped the code:
+
+- an arbitrary custom header survives real dead-lettering intact, arriving as `Int64` — so the count
+  now travels in `x-replay-count`, which the worker owns and increments;
+- `x-death.time` arrives as `AmqpTimestamp`, not `DateTime` — matching only the latter yielded
+  `DateTimeOffset.MinValue`, making every delivery look infinitely old and silently killing the
+  minimum-age bound;
+- the broker *replaces* a crafted `x-death` entry whose `queue` does not match the queue being
+  dead-lettered from, so a crafted header is only trustworthy in a test that triggers no further real
+  dead-lettering.
+
+`AReplayIncrementsTheWorkerCountAndNotTheBrokersCount` pins both counters against a real broker.
+
+**Why rotation rather than nack-requeue or a parking queue.** Nack-with-requeue on a queue this loop
+polls is a hot spin; a second parking queue would add topology to say what the attempt count already
+says. Rotation keeps the delivery preserved and inspectable and out of the replay path, at the cost of
+one cycle through the queue per pass for an exhausted message — bounded by the batch size. Publish
+before acknowledge, so a failure between the two leaves the original unacked and redelivered rather
+than lost.
+
+**Why a minimum age.** A transient condition — a broker restart, a consumer still reconnecting — may
+clear on its own, and replaying immediately would spend an attempt finding that out. The default 60
+seconds is longer than the consumer's five-second reconnect delay.
+
+**What it does not do.** No Ordering copy yet — `ordering.stock-outcomes.dlq` still waits for a human
+(**O21**). No pruning: an exhausted delivery rotates forever, so the queue's unbounded growth is the
+retention residual D17 already records, not a new one. No retry policy on the consumer — its one bounded
+requeue is unchanged, and backoff inside a delivery would hold the queue's single prefetch slot. No
+database row: the count and the origin travel in the message, so a restart loses nothing.
+
+**Known test gap.** `ARotationPreservesTheMessageAndItsHeadersAcrossPasses` rotates through a test-local
+reimplementation rather than the worker's own path, so it validates the rotation mechanism — headers and
+depth survive repeated passes — but not the production call site. The two bound tests
+(`ADeliveryAtTheReplayLimitIsRotatedNotReplayed`, `ADeliveryYoungerThanTheMinimumAgeIsRotatedNotReplayed`)
+do exercise the real loop.
+
+**Verified.** Full suite **524 passing** (Stock 94 unit + 56 integration; the other services unchanged).
+The replay tests run against a real `rabbitmq:4-alpine` container: a replayed delivery is processed
+under its original message id; the worker count increments while the broker's stays 1; both bounds
+rotate rather than replay; a missing `x-death` rotates; an unreachable broker does not stop the host.
+`DeadLetterReplaySettingsTests` pins the startup validation. `StockApiFactory` strips all three hosted
+services, and the API collection's isolation guard now excludes the replay loop as well.
 
 ## Not in the approval list, decided during implementation
 

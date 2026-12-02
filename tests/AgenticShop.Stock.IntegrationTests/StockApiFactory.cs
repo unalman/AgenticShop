@@ -61,13 +61,18 @@ internal sealed class StockApiFactory(
             // unreachable — which holds by accident, logs a warning per loop every five seconds, and
             // would silently stop holding the moment anyone gave this fixture a real broker.
             //
+            // The replay loop is removed for a sharper reason: it *drains the dead-letter queue*, which
+            // is exactly what the dead-letter tests assert on. Left running it would turn every count
+            // assertion into a race with a background worker.
+            //
             // Removed BEFORE the caller's callback, so a fixture that wants these loops adds them back
             // deliberately and gets exactly one of each. OutboxPublisherSafetyTests depends on that
             // ordering: it re-adds the publisher and then asserts it is present.
             foreach (var descriptor in services
                          .Where(d => d.ServiceType == typeof(IHostedService)
                                      && (d.ImplementationType == typeof(OrderPlacedConsumer)
-                                         || d.ImplementationType == typeof(OutboxPublisher)))
+                                         || d.ImplementationType == typeof(OutboxPublisher)
+                                         || d.ImplementationType == typeof(DeadLetterReplay)))
                          .ToList())
             {
                 services.Remove(descriptor);

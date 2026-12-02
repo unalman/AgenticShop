@@ -702,6 +702,11 @@ nothing replays it, so the order still waits. Resolving that needs a timeout or 
 repository has no scheduling machinery; the reservation-expiry worker is Phase 3. Recorded in
 `../../../docs/KNOWN-ISSUES.md`, along with the query that finds such an order.
 
+**Revised 2026-12-02.** Stock's dead-letter queue now has a bounded replay worker (its **D18**), so the
+dead-lettered-`OrderPlaced` cause above self-heals within its bounds. What remains is the outcome lost
+in transit or dead-lettered here (**O21**) — Ordering's own replay copy is not built, and the timeout
+worker is still Phase 3.
+
 **Verified.** Full suite **552/552**, Ordering's integration project 94 (87 before this decision). The
 messaging tests run against a real `rabbitmq:4-alpine` container: a published `StockCommitted` settles a
 seeded `Pending` order to `Confirmed` with `UpdatedAtUtc` set and one inbox row; a
