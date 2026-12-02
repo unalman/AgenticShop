@@ -411,6 +411,9 @@ retention residual D17 already records, not a new one. No retry policy on the co
 requeue is unchanged, and backoff inside a delivery would hold the queue's single prefetch slot. No
 database row: the count and the origin travel in the message, so a restart loses nothing.
 
+**Revised 2026-12-02, the same day.** Ordering's copy arrived — its **O23**. Both dead-letter queues are
+now replayed; pruning remains absent in both.
+
 **Known test gap.** `ARotationPreservesTheMessageAndItsHeadersAcrossPasses` rotates through a test-local
 reimplementation rather than the worker's own path, so it validates the rotation mechanism — headers and
 depth survive repeated passes — but not the production call site. The two bound tests

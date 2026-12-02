@@ -75,6 +75,11 @@ builder.Services.AddHostedService<OutboxPublisher>();
 // host that could still be accepting and persisting orders.
 builder.Services.AddHostedService<StockOutcomeConsumer>();
 
+// Replays dead-lettered stock outcomes so a stranded Pending order gets settled instead of waiting for a
+// human. Same rule as the two loops above — nothing may escape ExecuteAsync, or a broker outage stops a
+// host that can still accept and serve orders; this one's failure is logged and waited out.
+builder.Services.AddHostedService<DeadLetterReplay>();
+
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<OrderingExceptionHandler>();
 
@@ -138,6 +143,11 @@ RequireServiceBaseUrl(app.Configuration, "Catalog");
 // connection — Ordering must still start when the broker is down, because the outbox exists precisely
 // so that a placement can be written while the broker is unreachable.
 OutboxPublisher.RequireBrokerUrl(app.Configuration);
+
+// The replay loop's turn at the same rule, and it is a different failure mode: a missing bound does not
+// throw on first use, it produces a host that boots cleanly, reports healthy and rotates every delivery
+// forever without replaying one. So the three keys are validated here rather than defaulted.
+DeadLetterReplay.RequireReplaySettings(app.Configuration);
 
 // Correlation id first so failures raised by later middleware still carry it. The middleware also
 // makes the id ambient for every log line of the request, which is why it has to be out here — and

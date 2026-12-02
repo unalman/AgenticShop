@@ -228,14 +228,14 @@ the message anyway, requeueing loops forever filling the log, and `AGENTS.md` §
 queues on the grounds that each "needs a consumer to be for". There are consumers now, so that reasoning
 expired before the item was picked up.
 
-**Ordering's dead-letter queue has nothing replaying it, and neither queue is pruned.** *Medium ·
-Phase 3.* Stock's queue gained a bounded replay worker (**D18**): a dead-lettered `OrderPlaced` is
-republished under its original message id, up to a configured attempt limit and minimum age, so that
-cause of a stranded order self-heals. Ordering's `ordering.stock-outcomes.dlq` still waits for a human —
-the worker is per-service and its copy is not built. Nor is there retention on either: an exhausted
-delivery rotates forever, so the queue grows without bound, exactly as `outbox_messages` does. A TTL or
-a max length would discard the deliveries this exists to keep, so both are deliberately absent rather
-than overlooked.
+**Neither dead-letter queue is pruned, and a silent loss still has no resolver.** *Medium · Phase 3.*
+Both queues now have bounded replay workers (Stock **D18**, Ordering **O23**): a dead-lettered delivery
+is republished under its original message id, up to a configured attempt limit and minimum age, so the
+principal stranding causes self-heal. What remains is retention: an exhausted delivery rotates forever,
+so the queue grows without bound, exactly as `outbox_messages` does. A TTL or a max length would discard
+the deliveries this exists to keep, so both are deliberately absent rather than overlooked. The other
+residual is the outcome lost in transit with no dead-lettered evidence anywhere — the timeout worker
+below.
 
 **The double-loss and generic-fault dead-letter paths are not deterministically tested.** *Low.* Of
 Stock's three paths only the malformed one is reached directly, and of Ordering's five only three
@@ -268,17 +268,18 @@ depends on an outcome event to settle, so this is the live failure mode of the d
 corner of it. If Stock's consumer cannot process a message — which it does after losing the
 `stock_items` concurrency race twice — the delivery is now **dead-lettered rather than discarded**
 (Stock **D17**), so the body survives and is replayable — and Stock's replay worker (**D18**) now does
-replay it, within its bounds, so that cause self-heals. What still strands the order is an outcome lost
-on the way back, or one Ordering dead-letters (**O21**): Ordering's queue has no replay copy yet.
-Nothing resolves those: there is no timeout and no poller. Accepted rather than overlooked,
-because the fix is Phase 3's reservation-expiry worker; the replay loop that arrived first is the
-repository's first piece of scheduling machinery. Until then a stranded order is findable by query
-(`status = 'Pending'` and `updated_at_utc IS NULL`, which is why that column is nullable rather than
-defaulted to the placement time) but not self-healing. **What the dead-letter queues changed is the
-evidence, not the outcome:** the message is now inspectable and the order was always findable, so
-neither side is invisible any more — but neither advances without a human or a worker. Note the
-asymmetry with the old residual this replaced: that one lost an order row entirely and was invisible
-without a cross-database query, while this one leaves a findable row that says exactly what is wrong.
+replay it, within its bounds, so that cause self-heals. An outcome Ordering dead-letters (**O21**) is
+likewise replayed now (**O23**). What still strands the order is an outcome lost in transit with no
+dead-lettered evidence anywhere. Nothing resolves that: there is no timeout and no poller. Accepted
+rather than overlooked, because the fix is Phase 3's reservation-expiry worker; the replay loops that
+arrived first are the repository's first piece of scheduling machinery. Until then such an order is
+findable by query (`status = 'Pending'` and `updated_at_utc IS NULL`, which is why that column is
+nullable rather than defaulted to the placement time) but not self-healing. **What the dead-letter
+queues and their replay workers changed is which cases self-heal:** a dead-lettered delivery on either
+side is now republished within its bounds, so only the loss with no evidence still waits for a worker
+that does not exist yet. Note the asymmetry with the old residual this replaced: that one lost an order
+row entirely and was invisible without a cross-database query, while this one leaves a findable row
+that says exactly what is wrong.
 
 **The outcome consumer trusts Stock's echo of the lines.** *Low.* `StockCommitted` carries the product
 ids and quantities Stock held, and the consumer transitions the order without reconciling them against

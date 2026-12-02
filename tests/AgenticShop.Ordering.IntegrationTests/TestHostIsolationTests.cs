@@ -129,18 +129,20 @@ public sealed class TestHostIsolationTests(OrderingApiFixture fixture)
     [Fact]
     public void TheApiCollectionRunsNoMessagingLoop()
     {
-        // Program.cs registers both loops and OrderingApiFactory removes them before any fixture
+        // Program.cs registers all three loops and OrderingApiFactory removes them before any fixture
         // callback runs. Without that removal these tests would share their database with a publisher
-        // draining outbox rows and a consumer settling orders, and the only thing preventing it would be
-        // the broker happening to be unreachable — which is an accident, not a guard, and one that stops
-        // holding the moment anyone gives this fixture a real broker. Same guard as Stock's.
+        // draining outbox rows, a consumer settling orders and a replay worker republishing dead
+        // letters, and the only thing preventing it would be the broker happening to be unreachable —
+        // which is an accident, not a guard, and one that stops holding the moment anyone gives this
+        // fixture a real broker. Same guard as Stock's.
         using var scope = fixture.CreateScope();
 
         var hosted = scope.ServiceProvider.GetServices<IHostedService>();
 
         hosted.Should().NotContain(
             service => service.GetType() == typeof(OutboxPublisher)
-                       || service.GetType() == typeof(StockOutcomeConsumer),
+                       || service.GetType() == typeof(StockOutcomeConsumer)
+                       || service.GetType() == typeof(DeadLetterReplay),
             "a background loop writing the rows these tests assert on is a race, not a test");
     }
 }

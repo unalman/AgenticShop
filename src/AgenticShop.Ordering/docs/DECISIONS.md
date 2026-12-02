@@ -703,9 +703,9 @@ repository has no scheduling machinery; the reservation-expiry worker is Phase 3
 `../../../docs/KNOWN-ISSUES.md`, along with the query that finds such an order.
 
 **Revised 2026-12-02.** Stock's dead-letter queue now has a bounded replay worker (its **D18**), so the
-dead-lettered-`OrderPlaced` cause above self-heals within its bounds. What remains is the outcome lost
-in transit or dead-lettered here (**O21**) — Ordering's own replay copy is not built, and the timeout
-worker is still Phase 3.
+dead-lettered-`OrderPlaced` cause above self-heals within its bounds. An outcome dead-lettered here
+(**O21**) is likewise replayed now (**O23**). What remains is the outcome lost in transit with no
+dead-lettered evidence anywhere — the timeout worker is still Phase 3.
 
 **Verified.** Full suite **552/552**, Ordering's integration project 94 (87 before this decision). The
 messaging tests run against a real `rabbitmq:4-alpine` container: a published `StockCommitted` settles a
@@ -792,6 +792,10 @@ increment deliberately did not build.
 leaves its order `Pending` until a human republishes the body; a worker is Phase 3, and a TTL or max length
 would discard what the queue exists to keep.
 
+**Revised 2026-12-02, the same day.** The replay worker arrived — **O23**. A dead-lettered outcome is now
+republished within bounded attempts and a minimum age. Pruning remains absent: an exhausted delivery
+rotates forever, which keeps the retention residual live.
+
 **Verified.** Ordering's integration project 75 → 80. The conservation test publishes five messages — two
 valid settlements, one malformed body, one outcome for a missing order, one canary — and asserts
 `inbox.Count + deadLetters == 5`, with the split exactly 3 and 2. That split is pinnable because the test
@@ -831,6 +835,9 @@ dead-lettered delivery needs something to replay it. Both are scheduling machine
 reservation-expiry worker, and the same reason retry policies and DLQ retention were not bundled into
 the dead-letter increment (**O21**).
 
+**Revised 2026-12-02.** The replay half arrived as **O23**; the timeout half is still open, and it needs
+Stock order-level idempotency first.
+
 **What would re-earn it.** A second step. Payment is the obvious one: an order that must reserve stock
 *and* take payment has a partial outcome again, and compensation becomes real. Payment is declined and
 is not on the roadmap, so nothing currently planned reintroduces the subject. If it arrives, this is
@@ -840,6 +847,66 @@ exists at all.
 **The lesson worth keeping.** A prerequisite list can be fully satisfied while the thing it was a
 prerequisite for disappears. "Are the prerequisites done?" is not the same question as "does the
 problem still exist?", and the second is the one this repository's ordering principle actually asks.
+
+---
+
+## O23 · The replay worker, replicated — and what Ordering's copy changes
+
+**Added 2026-12-02, Phase 3.**
+
+**Decision.** `DeadLetterReplay` is Stock's **D18** worker copied into Ordering, per the reference
+rule: the same worker-owned `x-replay-count` header, the same batch of 20 taken with `BasicGet`, the
+same rotation to the queue's tail, the same three required bounds validated at startup, the same
+publish-before-ack. It polls `ordering.stock-outcomes.dlq` and republishes to the exchange and routing
+key the broker's `x-death` names — here Stock's `agenticshop.stock`, with the routing key deciding
+whether the outcome reads as a commit or a rejection. The preserved AMQP `MessageId` is what keeps the
+inbox dedup intact: a replay is the same outcome offered again, not a new one.
+
+**Why a copy rather than shared infrastructure.** The reason the outbox and the consumers are
+per-service: extracting into `AgenticShop.Shared` would widen what that assembly may hold, and the
+integration assemblies must not reference each other. What keeps the copies honest is each service's
+suite asserting the same property list against its own.
+
+**What differs from Stock's copy, and why.**
+
+- *The origin is another service's exchange.* A replayed outcome re-enters through the same binding
+  Stock's outbox uses, so the routing key — not the payload's shape — classifies it. Stock's copy
+  replays to its own exchange; this one replays to a foreign one, and both are correct because the
+  origin is read from the broker rather than assumed.
+- *The canaries differ in kind.* Stock makes a message eligible-but-unsatisfiable with inventory;
+  Ordering has no stock table, so a canary is a valid `StockCommitted` for a seeded `Pending` order.
+  The bound tests assert the skipped order stays `Pending` with `UpdatedAtUtc` null — the domain-side
+  evidence Stock's reservation assertion provides.
+- *The attempt-limit liveness signal is a count-bearing return, not an inbox row.* The probe names a
+  nonexistent order, which the consumer's missing-order path dead-letters straight back, so the replay
+  round trip is observable in the queue itself. The probe is injected first and without a count, so the
+  predicate can only turn true once the worker has replayed it off the head.
+- *"Failed twice" is verified, not copied.* The consumer requeues an xmin conflict once before
+  dead-lettering, exactly as Stock's does — checked against `StockOutcomeConsumer` rather than assumed
+  from the reference, because the first draft of the config comment said "once" and was wrong.
+
+**The measurements are broker facts, taken once.** D18's probe against a real RabbitMQ 4 showed
+`x-death.count` stays at 1 across a manual republish and a second real dead-lettering, that `time`
+arrives as `AmqpTimestamp`, that a crafted entry whose `queue` does not match is replaced, and that an
+arbitrary header survives as `Int64`. None of that is service-specific, so it is not re-measured here;
+`AReplayIncrementsTheWorkerCountAndNotTheBrokersCount` pins both counters against this service's own
+real dead-lettering all the same.
+
+**What it does not do.** No pruning — an exhausted delivery rotates forever, the retention residual
+O21 records. No timeout for an outcome lost in transit with no dead-lettered evidence anywhere: that
+is the reservation-expiry worker, still open, and it needs Stock order-level idempotency first. No
+change to the consumer's one bounded requeue.
+
+**Known test gap, carried over deliberately.** `ARotationPreservesTheMessageAndItsHeadersAcrossPasses`
+performs the rotation itself rather than starting the worker — the same gap D18 records for Stock.
+Parity of the property list is the point; closing it in one copy and not the other would make the two
+suites assert different things.
+
+**Verified.** Full suite **543 passing** (Ordering 148 unit + 88 integration; Stock 94 + 56; the rest
+unchanged), build 0 errors 0 warnings under `TreatWarningsAsErrors`. The seven replay tests run against
+a real `rabbitmq:4-alpine` container; twelve unit tests pin the startup validation, including one that
+reads the shipped `appsettings.json`. `OrderingApiFactory` strips all three hosted services and the API
+collection's isolation guard names the replay loop as well.
 
 ---
 
