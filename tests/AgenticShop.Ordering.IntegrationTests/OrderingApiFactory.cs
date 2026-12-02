@@ -1,8 +1,10 @@
+using AgenticShop.Ordering.Messaging;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace AgenticShop.Ordering.IntegrationTests;
 
@@ -42,6 +44,12 @@ internal sealed class OrderingApiFactory(
     /// real broker by accident; the one test that wants a real one — the outbox publisher — supplies
     /// its own and starts a container for it.
     /// </summary>
+    /// <remarks>
+    /// A backstop, not the mechanism. The two messaging hosted services are removed below, so the API
+    /// collection never connects at all. Were one ever left running — or were this default changed to a
+    /// reachable broker — it would fail loudly here rather than quietly reaching a broker on the
+    /// developer's machine.
+    /// </remarks>
     internal const string BrokerUrl = "amqp://guest:guest@rabbitmq.invalid:5672/";
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -59,9 +67,31 @@ internal sealed class OrderingApiFactory(
                 ["RabbitMq:Url"] = brokerUrl
             }));
 
-        // ConfigureTestServices, not ConfigureServices: this callback runs after Program.cs has
-        // registered everything, so removing and re-adding actually replaces the typed clients
-        // instead of leaving two competing registrations behind.
-        builder.ConfigureTestServices(services => configureServices?.Invoke(services));
+        // ConfigureTestServices, not ConfigureServices: this runs after Program.cs has registered
+        // everything, so removing and re-adding actually replaces the typed clients instead of leaving
+        // two competing registrations behind — and is what makes the removal below possible at all.
+        builder.ConfigureTestServices(services =>
+        {
+            // Program.cs registers both messaging loops, and the API collection must run neither. A
+            // publisher draining outbox rows behind these tests' back changes what they assert on, and
+            // a consumer settling orders mid-test is the same problem in the other direction. Until
+            // this was explicit the isolation depended on the broker being unreachable — which holds by
+            // accident, logs a warning per loop every five seconds, and would silently stop holding the
+            // moment anyone gave this fixture a real broker. Same fix as StockApiFactory.
+            //
+            // Removed BEFORE the caller's callback, so a fixture that wants these loops adds them back
+            // deliberately and gets exactly one of each. OrderingMessagingFixture depends on that: it
+            // re-adds both, and OutboxPublisherTests needs the publisher running.
+            foreach (var descriptor in services
+                         .Where(d => d.ServiceType == typeof(IHostedService)
+                                     && (d.ImplementationType == typeof(OutboxPublisher)
+                                         || d.ImplementationType == typeof(StockOutcomeConsumer)))
+                         .ToList())
+            {
+                services.Remove(descriptor);
+            }
+
+            configureServices?.Invoke(services);
+        });
     }
 }

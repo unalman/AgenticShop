@@ -21,13 +21,16 @@ namespace AgenticShop.Stock.IntegrationTests;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>The two hosted services are registered here as well as in <c>Program.cs</c>, and the second
-/// registration is a no-op.</b> This fixture was written when <c>Program.cs</c> registered neither, so
-/// the consumer could be proven against a real broker while the synchronous reserve path stayed the
-/// only one live in production. The flip registered both and deleted that path.
-/// <c>AddHostedService&lt;T&gt;</c> uses <c>TryAddEnumerable</c>, so repeating it does not start a second
-/// consumer — which matters here, because two consumers on one queue would race each other on
+/// <b>These two registrations are load-bearing.</b> <c>Program.cs</c> registers both loops and
+/// <see cref="StockApiFactory"/> removes them before running this callback, so the API collection runs
+/// neither and this fixture is what puts them back. The isolation is explicit rather than depending on
+/// the broker being unreachable, which is what it rested on before.
+/// </para>
+/// <para>
+/// Exactly one of each runs, and that matters: two consumers on one queue would race each other on
 /// <c>stock_items</c> and break the serial-dispatch property the contention test relies on.
+/// <c>AddHostedService&lt;T&gt;</c> uses <c>TryAddEnumerable</c>, so even a repeated registration could
+/// not start a second one.
 /// </para>
 /// <para>
 /// A separate fixture from <see cref="StockApiFixture"/> rather than extra containers on it, for the

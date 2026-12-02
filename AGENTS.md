@@ -27,9 +27,9 @@ outbound calls, and the one that forced the conventions to be re-derived rather 
 correlation middleware, `IRequestContract`, the logging, tracing and health-response configuration
 and the exception-handler skeleton.
 
-Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **503 pass**
-(Shared 45 unit; Catalog 68 unit + 44 integration; Stock 82 unit + 48 integration; Ordering 136 unit
-+ 80 integration). Database isolation verified 22/22.
+Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **505 pass**
+(Shared 45 unit; Catalog 68 unit + 44 integration; Stock 82 unit + 49 integration; Ordering 136 unit
++ 81 integration). Database isolation verified 22/22.
 
 ## 2. Service boundaries
 
@@ -84,7 +84,9 @@ Testcontainers · `.slnx`. The full stack, its versions and where each is pinned
 - `dotnet-tools.json` pins `dotnet-ef`. Run `dotnet tool restore`.
 - `.gitattributes` forces **LF** on `*.sh`; a CRLF script fails inside the container.
 - `dotnet` CLI output is **Turkish-localised**: filter on `Hata`, `Uyarı`, `Başarılı`, `Başarısız`.
-- **Do not bump the TFM to `net11.0`** — .NET 11 is pre-release and not installed here.
+- **Do not bump the TFM to `net11.0`.** .NET 11 is GA and SDK 11.0.100 is installed here, so the old
+  "pre-release, not installed" reason no longer holds. The TFM stays `net10.0` until that move is
+  decided on its own (`docs/DECISIONS.md` → "Target `net10.0`, not `net11.0`"); SDK 11 builds it cleanly.
 
 ## 5. Coding conventions
 

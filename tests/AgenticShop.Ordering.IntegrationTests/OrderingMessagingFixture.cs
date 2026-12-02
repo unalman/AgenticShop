@@ -78,11 +78,17 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
                 services.RemoveAll<ICatalogClient>();
                 services.AddSingleton<ICatalogClient>(Catalog);
 
-                // Program.cs registers this consumer too, and AddHostedService<T> uses TryAddEnumerable,
-                // so repeating it here is a no-op rather than a second consumer. It was load-bearing
-                // when this fixture was written, because Program.cs registered neither half then; the
-                // flip registered both. Two consumers on one queue would race each other on the order
-                // row and break the serial-dispatch property these tests rely on.
+                // Both loops are load-bearing here. Program.cs registers them and OrderingApiFactory
+                // removes them before this callback runs, so the API collection runs neither and this
+                // fixture is what puts them back. The publisher matters as much as the consumer:
+                // OutboxPublisherTests asserts a committed row actually reaches the broker, and nothing
+                // would publish it if the publisher were absent.
+                //
+                // Exactly one of each, which matters: two consumers on one queue would race each other on
+                // the order row and break the serial-dispatch property these tests rely on.
+                // AddHostedService<T> uses TryAddEnumerable, so a repeated registration could not start a
+                // second one anyway.
+                services.AddHostedService<OutboxPublisher>();
                 services.AddHostedService<StockOutcomeConsumer>();
             },
             brokerUrl: BrokerUrl);

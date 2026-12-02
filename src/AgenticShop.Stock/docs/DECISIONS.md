@@ -295,9 +295,11 @@ change.
 replaced is deleted from Ordering.** The "Why built but not wired" paragraph above is historical: it
 described a real constraint (two live reservation paths would double-hold every order) that the flip
 resolved by removing one of them in the same commit that registered the other. Stock's own HTTP
-reservation endpoints were *not* deleted in that commit — they still exist and now have no caller, and
-removing them with the ~30 tests that cover them is a separate cleanup, so that the behavioural change
-stays reviewable on its own.
+reservation endpoints were *not* deleted in that commit — they still existed and had no caller, and
+removing them with the tests that covered them was left as a separate cleanup so that the behavioural
+change stayed reviewable on its own. **That cleanup is done** (`Delete Stock's HTTP reservation
+surface`): `ReservationEndpoints.cs`, `ReserveStockRequest`, `ReservationResponse` and the reservation
+API, overselling and settle-atomicity suites are gone, and the consumer is the only way stock moves.
 
 Two consequences worth carrying forward from the wiring:
 

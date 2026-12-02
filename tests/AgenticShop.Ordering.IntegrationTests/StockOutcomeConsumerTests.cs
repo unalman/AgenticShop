@@ -10,9 +10,9 @@ namespace AgenticShop.Ordering.IntegrationTests;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Run against a real broker. <see cref="StockOutcomeConsumer"/> is registered by <c>Program.cs</c>; the
-/// fixture repeats the registration, and because <c>AddHostedService&lt;T&gt;</c> uses
-/// <c>TryAddEnumerable</c> that repeat is a no-op rather than a second consumer. The orders under test are
+/// Run against a real broker. <c>Program.cs</c> registers <see cref="StockOutcomeConsumer"/> and
+/// <see cref="OrderingApiFactory"/> removes it again, so <see cref="OrderingMessagingFixture"/> is what
+/// puts it back — that registration is load-bearing, not a repeat. The orders under test are
 /// seeded as <c>Pending</c> straight into the database for isolation, not necessity — since the flip the
 /// endpoint writes <c>Pending</c> at acceptance and answers 202, so it can produce that state too. Seeding
 /// just keeps these tests off the placement path: see

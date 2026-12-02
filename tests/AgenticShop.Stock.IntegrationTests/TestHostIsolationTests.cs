@@ -1,7 +1,9 @@
 using AgenticShop.Stock.Data;
+using AgenticShop.Stock.Messaging;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace AgenticShop.Stock.IntegrationTests;
 
@@ -69,5 +71,23 @@ public sealed class TestHostIsolationTests(StockApiFixture fixture)
         var tables = (long)(await command.ExecuteScalarAsync())!;
 
         tables.Should().Be(2);
+    }
+
+    [Fact]
+    public void TheApiCollectionRunsNoMessagingLoop()
+    {
+        // Program.cs registers both loops and StockApiFactory removes them before any fixture callback
+        // runs. Without that removal these tests would share their database with a background consumer
+        // mutating stock_items and a publisher draining outbox rows, and the only thing preventing it
+        // would be the broker happening to be unreachable — which is an accident, not a guard, and one
+        // that stops holding the moment anyone gives this fixture a real broker.
+        using var scope = fixture.CreateScope();
+
+        var hosted = scope.ServiceProvider.GetServices<IHostedService>();
+
+        hosted.Should().NotContain(
+            service => service.GetType() == typeof(OrderPlacedConsumer)
+                       || service.GetType() == typeof(OutboxPublisher),
+            "a background loop writing the rows these tests assert on is a race, not a test");
     }
 }
