@@ -506,9 +506,11 @@ exemption stops being the mechanism that keeps it safe.
 
 **Decision.** `outbox_messages` table, an `OutboxPublisher` hosted service that drains it, and an
 `OrderPlaced` contract. The row is written inside the order's own `SaveChangesAsync`
-(`OrderPlacer.WriteAsync`), so the order and the event commit together or not at all. **Nothing
-consumes the message yet**, and the synchronous reserve/confirm path is untouched — that is Phase 2b,
-and both change in one commit so the two reservation paths are never live at once.
+(`OrderPlacer.WriteAsync`), so the order and the event commit together or not at all. **When this
+landed nothing consumed the message**, and the synchronous reserve/confirm path was untouched — that
+was Phase 2b, and both changed in one commit so the two reservation paths were never live at once.
+**Both have since happened:** Stock's `OrderPlacedConsumer` (its **D16**) and this service's
+`StockOutcomeConsumer` (**O20**) are registered, and the synchronous path is deleted.
 
 **Why an outbox rather than publishing inline.** Publishing after the commit loses the event if the
 process dies in between; publishing before it can announce an order that never committed. Neither
@@ -536,18 +538,22 @@ bytes reached the socket, so a broker that dies before persisting would leave th
 published and the event gone — the outbox would have traded a dual-write bug for a quieter version of
 itself. With them the call throws `PublishException` on a nack and the row stays unpublished.
 
-**Why `mandatory` is false, temporarily.** Nothing binds a queue to the exchange until 2b, so a
-mandatory publish would return as `basic.return`, surface as `PublishException`, and leave the row to
-be retried forever. Messages published now are accepted and discarded. **2b binds a queue and should
-flip this to `true`**, where it earns its keep by turning a missing binding into a loud failure.
-Recorded in `../../../docs/KNOWN-ISSUES.md` because a flag whose correct value depends on a later
-increment is exactly what gets forgotten.
+**Why `mandatory` was false, temporarily — flipped to `true` 2026-10-23.** Nothing bound a queue to
+the exchange until 2b, so a mandatory publish would have returned as `basic.return`, surfaced as
+`PublishException`, and left the row to be retried forever. Messages published then were accepted and
+discarded. 2b bound the queues and flipped the flag, where it earns its keep by turning a missing
+binding into a loud failure. Recorded in `../../../docs/KNOWN-ISSUES.md` because a flag whose correct
+value depends on a later increment is exactly what gets forgotten — and the cost of the flip is
+recorded there too: while a consumer is down its queue is unbound, so every publish returns and the
+producer's outbox backs up until it comes back.
 
-**Why only `Confirmed` publishes, temporarily.** Reservation has already happened synchronously by
-the time `WriteAsync` runs, so a `Failed` order was never placed and a `PartiallyConfirmed` one
-already holds stock a consumer must not reserve twice. When reservation moves behind the event the
-rule inverts — the row is written at acceptance and the saga decides the outcome. What survives is the
-contract and the row's place in the transaction; what does not is the `if` around it.
+**Why only `Confirmed` published, temporarily — inverted 2026-10-23.** Reservation had already
+happened synchronously by the time `WriteAsync` ran, so a `Failed` order was never placed and a
+`PartiallyConfirmed` one already held stock a consumer must not reserve twice. Reservation has now
+moved behind the event and the rule inverted as predicted: the row is written `Pending` at acceptance
+and the outcome consumer settles it. What survived is the contract and the row's place in the
+transaction; what did not is the `if` around it. One correction to the prediction: it is the outcome
+consumer that decides, not a saga — a saga is still absent.
 
 **Topology ownership.** Ordering declares the exchange; the consumer declares its own queue and binds
 it. Ordering stays ignorant of who is listening, which is what lets a second consumer subscribe to
@@ -567,13 +573,22 @@ declared `topic`/`durable`, and a real placement produced a row published **136 
 written. The row-level assertions live in a separate broker-less collection on purpose: asserting
 "still unpublished" against a reachable broker would be a race with the background loop.
 
-**What it does not do.** No consumer, no inbox, no saga, no dead-letter queue, no retry policy on the
-message. Reservation is still synchronous, so a placement behaves exactly as it did before this
-decision — which is what keeps all 78 pre-existing Ordering integration tests passing unchanged.
+**What it did not do — the state when this landed, 2026-10-23.** No consumer, no inbox, no saga, no
+dead-letter queue, no retry policy on the message. Reservation was still synchronous, so a placement
+behaved exactly as it did before this decision — which is what kept all 78 pre-existing Ordering
+integration tests passing unchanged.
 
-**Revisit.** Phase 2b, which moves the emission point, flips `mandatory`, adds the consumer-side
-inbox and deletes the synchronous reserve. And Phase 3 for retention: rows are never deleted, so the
-table grows without bound.
+**Revised 2026-10-23, the flip — the first two of those arrived.** Stock's `OrderPlacedConsumer`
+(**D16**) and this service's `StockOutcomeConsumer` (**O20**) are both registered, and each writes its
+`InboxMessage` in the same `SaveChangesAsync` as the state that row records. Reservation is no longer
+synchronous: the reserve and confirm calls are deleted and the order row is written `Pending` at
+acceptance. A saga, a dead-letter queue and a retry policy on the message are still absent, so the
+rest of the paragraph above stands as history.
+
+**Revisit.** Phase 2b — **done 2026-10-23**: the emission point moved to the acceptance write,
+`mandatory` is `true` on both publishers, the consumer-side inbox exists, and the synchronous reserve
+is deleted. **Still open**, Phase 3 retention: rows are never deleted, so the table grows without
+bound.
 
 ---
 
@@ -584,21 +599,25 @@ table grows without bound.
 **Decision.** `StockOutcomeConsumer` binds `ordering.stock-outcomes` to Stock's exchange on
 `stock.committed` and `stock.reservation-rejected`, and settles the order the event answers:
 `Pending → Confirmed` on a hold, `Pending → Failed` on a refusal. The transition and an
-`InboxMessage` row commit in one `SaveChangesAsync`. **Not registered in `Program.cs`**, for the same
-reason Stock's consumer is not.
+`InboxMessage` row commit in one `SaveChangesAsync`.
 
-**Why unwired.** The synchronous placement path still decides every order's status, and two writers of
-one status would contradict each other — the last to save wins, and which that is depends on timing.
-The increment that registers this consumer also deletes the synchronous reserve and moves
-`OrderPlaced` emission to before reservation, so there is no state in between where both are live.
+**Revised 2026-10-23, the flip — it is registered now.** `Program.cs` starts
+`AddHostedService<StockOutcomeConsumer>()`, and the synchronous placement path that decided every
+order's status is deleted. The rest of this entry stands.
+
+**Why it was unwired when written.** The synchronous placement path still decided every order's
+status, and two writers of one status would contradict each other — the last to save wins, and which
+that is depends on timing. The increment that registered this consumer also deleted the synchronous
+reserve and moved `OrderPlaced` emission to before reservation, so there was no state in between where
+both were live. That is what happened.
 
 **Why the transition is binary.** Stock holds every line of an order or none of them (its D16), so an
 outcome is `StockCommitted` or `StockReservationRejected` and never a mixture. **This is why O14's
 confirm-phase policy has no equivalent here.** O14 exists to classify partial outcomes — including the
 "some confirmed and cannot be undone" case that produces `PartiallyConfirmed` — and the event path
 cannot reach that state. `PartiallyConfirmed` stays in the enum and the CHECK constraint because rows
-written by the synchronous path carry it, but nothing on this path writes one. When the synchronous
-path is deleted, O14 becomes historical rather than merely unreached.
+written by the synchronous path carry it, but nothing on this path writes one. **The synchronous path
+is now deleted, so O14 is historical rather than merely unreached.**
 
 **Why the inbox, when it is not what makes redelivery safe.** This is the part worth stating plainly,
 because Stock's inbox *is* load-bearing for correctness and copying its justification across would
@@ -622,11 +641,14 @@ are separated by the concurrency token, not by the inbox: the loser gets a
 its own. That sequence is what turns a silent overwrite into a logged contradiction. See the revision
 note on **O13**.
 
-**Why tests seed `Pending` orders straight into the database.** `POST /orders` cannot produce one:
-`OrderPlacer.WriteAsync` throws on `Pending`, because the synchronous path settles an order before it
-saves one. Seeding through the API would have meant testing the consumer against a state production
-cannot reach. The fixture calls `Order.Create` and saves through a scope, so the domain's own guards
-still run and only the endpoint is bypassed — and the bypass is the thing the next increment removes.
+**Why tests seed `Pending` orders straight into the database — convenient now, not necessary.** When
+this was written `POST /orders` could not produce one: the synchronous path settled an order before it
+saved one, so seeding through the API would have meant testing the consumer against a state production
+could not reach. **The flip removed that reason.** `OrderPlacer.WriteAsync` now writes `Pending` at
+acceptance, so the API produces exactly the state these tests need. The fixture still calls
+`Order.Create` and saves through a scope, which keeps the domain's own guards running and isolates the
+consumer under test from the placement path — no Catalog fake to script and no idempotency claim to
+satisfy. Convenient rather than necessary, which is the reverse of what this paragraph used to say.
 
 **Why the tests use a canary rather than a timeout.** Two of them assert that a delivery was *ignored*,
 and "sleep three seconds then check" passes for the wrong reason on a slow machine. Each instead

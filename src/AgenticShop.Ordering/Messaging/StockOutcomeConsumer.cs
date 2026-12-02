@@ -15,10 +15,10 @@ namespace AgenticShop.Ordering.Messaging;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Not registered in <c>Program.cs</c> yet</b>, for the same reason Stock's consumer is not: the
-/// synchronous reserve path still decides every order's status, and two writers of that status would
-/// contradict each other. The increment that registers this one also deletes the synchronous path, so
-/// there is no state in between where both are live.
+/// <b>Registered in <c>Program.cs</c>, and the only writer of an order's status after acceptance.</b>
+/// It was built unwired because the synchronous reserve path still decided every order's status, and
+/// two writers of that status would contradict each other. The increment that registered this one also
+/// deleted the synchronous path, so there was no state in between where both were live.
 /// </para>
 /// <para>
 /// <b>The transition is binary, and that is a consequence of Stock's design rather than a

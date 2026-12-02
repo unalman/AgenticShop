@@ -209,15 +209,18 @@ inbox row is written in the same transaction as the hold and the outbox row, whi
 and "answered" one fact instead of two. The unique index stays — it still catches a duplicated line
 within one order — but it is no longer what produces a client-visible 409, because no client asks.
 
-**Why all-or-nothing per order.** The synchronous path reserves line by line and releases the earlier
-holds when a later one fails. Here the whole order is one unit of work, so there is no intermediate
+**Why all-or-nothing per order.** The synchronous path reserved line by line and released the earlier
+holds when a later one failed. Here the whole order is one unit of work, so there is no intermediate
 state to compensate for — which is why the rejection path can simply discard its `DbContext` and write
 the refusal in a fresh one rather than undoing mutations. `OneUnfulfillableLineRollsBackTheWholeOrder`
 pins that the first line's successful hold never reaches the database.
 
-**Why it reserves but does not confirm.** A `Confirmed` reservation is terminal (D3) and Ordering is
-forbidden from releasing one (its O10). Confirming here would discard the only compensation the saga
-has. The holds stay `Pending`, and confirming them is a later increment's decision.
+**Why it reserves but does not confirm — superseded 2026-10-23, it now does both.** A `Confirmed`
+reservation is terminal (D3) and Ordering was forbidden from releasing one (its O10), so confirming
+here would have discarded the only compensation a saga had. The holds stayed `Pending`, and confirming
+them was a later increment's decision. That increment arrived the same day: the consumer now reserves
+and confirms each line inside the one transaction. See "Revised 2026-10-23, the same day" below for
+why the argument, though sound, answered a question this design does not have.
 
 **Why the outbox is a copy rather than shared infrastructure.** Extracting it into
 `AgenticShop.Shared` was considered and declined: it would widen what that assembly is permitted to

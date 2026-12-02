@@ -87,12 +87,24 @@ Now that a network hop exists, make its failure modes survivable and visible.
   The confirm half held. **The reserve half was wrong, and it is worth recording why:** D2 makes the
   *server* idempotent, but it reports the duplicate as a 409, and Ordering's client reads a reserve
   409 as "this line cannot be held". So a retry after a first attempt that committed but whose 201 was
-  lost would strand that hold and report the order out of stock. Reserve is therefore exempt from
-  retry; the reads and the settles are not, because a 409 from either is resolved by the
-  reconciliation read rather than interpreted.
+  lost would strand that hold and report the order out of stock. Reserve was therefore exempt from
+  retry when this closed; the reads and the settles were not, because a 409 from either is resolved by
+  the reconciliation read rather than interpreted.
 
-  Note also what this did **not** fix: the contention measurement below. Stock's `xmin`-conflict 409
-  is a normal 4xx and is not retried, so retry at the HTTP layer leaves it untouched.
+  **That exemption no longer exists, and it was deleted rather than merely overtaken.** It existed for
+  the synchronous reserve call, and Phase 2b deleted the call; the marker that expressed it —
+  `DownstreamResilience.NotRetryable` and the predicate that read it — went with it, in the same change.
+  Ordering now has one typed client, to Catalog, and the pipeline retries every transient failure.
+  The reasoning still binds any future outbound write: retrying a non-idempotent call is how a hold
+  gets stranded and then reported as out-of-stock, so the exemption must be re-earned, not inherited.
+  `AGENTS.md` §8 · `src/AgenticShop.Ordering/docs/DECISIONS.md` → **O18**.
+
+  Note also what this did **not** fix: the contention measurement below — *historical, and now doubly
+  so.* Stock's `xmin`-conflict 409 was a normal 4xx and was not retried, so retry at the HTTP layer
+  left it untouched. That HTTP layer is gone with the reserve call: there is no Ordering→Stock request
+  left to retry. The conflict itself moved into the consumer, which nacks with requeue on the first
+  `DbUpdateConcurrencyException` and drops it on a redelivery — one bounded retry, where the endpoint
+  had none. Stock `docs/KNOWN-ISSUES.md` → "One bounded retry on `xmin` conflict, in the consumer."
 - ~~Serilog structured logging.~~ **Done in all three services.** Catalog went first as the
   reference implementation and the rest followed the same day; the helper now lives in
   `AgenticShop.Shared`. `docs/DECISIONS.md` → "Serilog, adopted in Catalog first". Both
@@ -195,7 +207,8 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
   hiding it would leave `dotnet watch` — the loop this phase is developed in — with nothing to
   publish to. AMQP only on `127.0.0.1:5672`, no management plugin, a named volume so durable queues
   survive a recreate, and a `rabbitmq-diagnostics ping` probe because the alpine image ships no
-  `curl`. Nothing publishes to it yet; the outbox is the next increment.
+  `curl`. Nothing published to it when this landed; the outbox was the next increment, and both
+  publishers and both consumers now use it.
   `docs/DECISIONS.md` → "RabbitMQ, in compose's default profile".
 
   It surfaced two things worth carrying forward. The compose credential guard filtered on the
@@ -238,8 +251,11 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
 - ~~**Outbox pattern.**~~ **Done on the producer side (2026-10-23).** An `outbox_messages` table, an
   `OutboxPublisher` hosted service and an `OrderPlaced` contract — carrying the stable message id
   this bullet called cheap to decide now and expensive to retrofit. The row joins the order's own
-  `SaveChangesAsync`, so the two commit together or not at all. Nothing consumes the message yet and
-  reservation is still synchronous; 2b adds the consumer and deletes the sync path in one commit.
+  `SaveChangesAsync`, so the two commit together or not at all. Both consumers arrived in the two
+  increments after this one — Stock's `OrderPlacedConsumer` and Ordering's `StockOutcomeConsumer`, each
+  registered in its own `Program.cs` — and the synchronous reserve/confirm path was deleted with them,
+  so `POST /orders` answers 202 with a `Pending` order that the outcome consumer settles. See the
+  completed inbox bullet below, which is the same work seen from the consumer side.
   `src/AgenticShop.Ordering/docs/DECISIONS.md` → **O19**.
   **Correction to what this bullet used to claim:** the design was *nearly* outbox-ready, but
   placement is not a single `SaveChangesAsync`. Ordering runs two — the idempotency claim in
@@ -247,8 +263,19 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
   `WriteAsync`. An outbox row is atomic with the order only in the second, which is where it went;
   the claim transaction holds no order row to be atomic with. Both saves are cited by method name
   rather than line number now, because implementing this bullet moved them
-- **Inbox** for consumer-side deduplication. Prerequisite: the Phase 2 event contracts must carry
-  a stable message id from the start — cheap to decide then, expensive to retrofit
+- ~~**Inbox** for consumer-side deduplication.~~ **Done (2026-10-23).** Both consumers write an
+  `InboxMessage` row in the *same* `SaveChangesAsync` as the state change it records, which is what makes
+  "processed" and "answered" one fact instead of two writes that can disagree. Stock's
+  `OrderPlacedConsumer.ReserveAsync` writes it with the reservations, the counter mutations and the
+  outcome outbox row; Ordering's `StockOutcomeConsumer` writes it with the `Pending → Confirmed` or
+  `Pending → Failed` transition. Both catch the primary-key violation on
+  `InboxMessageConfiguration.PrimaryKeyName` and read it as a duplicate delivery, so the dedup is decided
+  by the database rather than by a prior read. Stock's inbox is load-bearing for correctness; Ordering's
+  distinguishes a duplicate delivery from a settlement the domain had already refused.
+  `src/AgenticShop.Stock/docs/DECISIONS.md` → **D16** · `src/AgenticShop.Ordering/docs/DECISIONS.md` →
+  **O20**. Prerequisite, settled before either consumer was written and the reason this was not left to
+  the increment that needed it: the Phase 2 event contracts must carry a stable message id from the start
+  — cheap to decide then, expensive to retrofit
 - Saga / process manager in Ordering owning the order lifecycle and compensation — including
   driving Phase 0's terminal `PartiallyConfirmed` orders to a resolved state, which a synchronous
   orchestrator with no worker can only record. It also makes a persisted `Pending` order the normal
@@ -259,9 +286,17 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
   need is the outbox table, plus `UpdatedAtUtc` and a live `xmin` on `Order` if it updates rows
   rather than writing each one once
 - Dead-letter queues, retry policies, at-least-once semantics
-- Closes the dual-write orphan residual: a process death mid-confirm currently leaves Stock holding
-  reservations for an order row that was never written — `KNOWN-ISSUES.md` → "Cross-service
-  consistency"
+- ~~Closes the dual-write orphan residual: a process death mid-confirm currently leaves Stock holding
+  reservations for an order row that was never written.~~ **Closed (2026-10-23).** Closed, not mitigated.
+  The order row is now written *first*, as `Pending`, in the same transaction as the `OrderPlaced` outbox
+  row, so a crash after that commit leaves an order that can still be fulfilled rather than stock held
+  against an order id that exists in neither database. The mid-confirm window is gone because the confirm
+  phase is gone: Ordering no longer calls Stock, and the consumer reserves and confirms in one
+  transaction. `KNOWN-ISSUES.md` → "Cross-service consistency".
+  **This does not mean everything is consistent now.** The exposure was replaced by a different and
+  milder one — an order accepted and never settled — which is listed under "Messaging" in the same file.
+  What changed is that the surviving row records exactly what is wrong, where the old shape lost a row
+  entirely and needed a cross-database query to notice.
 
 ---
 

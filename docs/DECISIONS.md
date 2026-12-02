@@ -322,7 +322,9 @@ profile starts infrastructure, `full` adds the containerised APIs. The obvious m
 broker under `full` with the other new containers.
 
 **Decision (2026-10-23).** `rabbitmq:4-alpine` in the **default** profile, publishing only its AMQP
-port on `127.0.0.1`. Nothing publishes to it yet — Ordering's outbox is the next increment.
+port on `127.0.0.1`. Nothing published to it when it landed — Ordering's outbox was the next
+increment. It carries traffic now: Ordering's `OutboxPublisher` and Stock's outcome publisher both
+write to it, and both consumers (**D16**, **O20**) read from it.
 
 **Why the default profile rather than `full`.** `full` exists for one concrete reason: a container
 binding 5081 while `dotnet watch` holds 5081 is a bind failure, not a merge. That reasoning is about
@@ -358,10 +360,12 @@ placeholder credentials; **revisit the moment the broker is reachable off-machin
 container loses its contents on every recreate, which would make redelivery behaviour impossible to
 reason about locally. `docker compose down -v` destroys it exactly as it destroys the database.
 
-**What this does not unblock.** The outbox and the inbox rows in "Deliberately not done" stay there.
-A broker with nothing publishing to it is infrastructure, not a pattern; the outbox becomes justified
-when Ordering writes an order row and an event in one transaction, and the inbox when a consumer can
-be handed the same message twice.
+**What this did not unblock.** A broker with nothing publishing to it is infrastructure, not a
+pattern. The outbox became justified only when Ordering could write an order row and an event in one
+transaction, and the inbox only when a consumer could be handed the same message twice — so the inbox
+row stayed in "Deliberately not done" and the outbox was still to be written. **Both have since
+landed, and the inbox row has left that table**: the outbox in O19, the inbox in D16 and O20. This
+paragraph records the ordering, not the current state.
 
 **One trap this change creates, recorded because it is silent.** Compose interpolates the whole file,
 so `${RABBITMQ_DEFAULT_USER:?...}` fails on *every* compose command — including `up -d db`, which
@@ -868,7 +872,6 @@ Each was considered and declined, with the phase that would justify it:
 
 | Declined | Why not yet |
 |---|---|
-| Inbox | Consumer-side deduplication. **Implemented in Stock but not registered** — `InboxMessage`, its table and the consumer that writes it exist and are tested against a real broker, while `Program.cs` starts neither, so the shipped system still has one reservation path. It moves from "declined" to "live" in the increment that deletes the synchronous reserve. Its prerequisite was settled first: `OrderPlaced` has carried a stable message id since the first event was designed, which is the part that was cheap to decide early and expensive to retrofit |
 | Redis | No cache pressure, and the store it was meant to hold already exists: `OrderIdempotencyKey` is a PostgreSQL table in Ordering's own database, reached through `OrderingDbContext.IdempotencyKeys`. **Removed from `docs/ROADMAP.md` in December 2026 rather than deferred to a phase** — the project owner's stated target is an MVP deployed to Kubernetes for testing, and a second datastore buys nothing on the way there. It is still not to be added: `AGENTS.md` §8 moved it from "still deferred" to "do not add at this size", which is the honest reason it was declined. Re-earning it needs measured read pressure on Catalog, not a plan |
 | Authentication / authorization | Deferred by the project owner. Adding it later needs a customer identity column on `Order` plus a cross-cutting policy — a migration and a concern, which is why no placeholder seam was pre-built |
 | Kubernetes / Helm, YARP gateway | Phase 4 |
@@ -885,8 +888,16 @@ retrying could double-reserve stock, and the ordering held: idempotency keys lan
 O17), then `Microsoft.Extensions.Http.Resilience` on Ordering's typed clients (Ordering **O18**).
 O18 is also where the deferral's stated reasoning turned out to be incomplete — server-side
 idempotence was necessary but not sufficient, because Stock reports a duplicate reserve as a 409 that
-Ordering's client reads as a refusal. Stock's own D9 (no server-side retry on `xmin` conflict) is
-unchanged, and the contention it produces is still open.
+Ordering's client reads as a refusal. Stock's own D9 (no server-side retry on `xmin` conflict) was
+about the HTTP reserve endpoint and is now historical — the consumer that replaced it nacks and
+requeues once, then drops — but the contention it produces is still open.
+
+**The inbox was on this list until Phase 2b closed it (2026-10-23).** Both services register their
+consumer — Stock's `OrderPlacedConsumer` (**D16**) and Ordering's `StockOutcomeConsumer` (**O20**) —
+and each writes its `InboxMessage` row in the same `SaveChangesAsync` as the state change that row
+records, so the dedup is decided by the database rather than by a prior read. Its prerequisite was
+settled well before it was needed: `OrderPlaced` has carried a stable message id since the first event
+was designed, which is the part that was cheap to decide early and expensive to retrofit.
 
 **Serilog was on this list until Phase 1 closed it.** Adopted on 2026-10-04 — in Catalog first as
 the reference implementation, then in Stock and Ordering the same day. See "Serilog, adopted in
@@ -917,20 +928,24 @@ as a drift gate, not a deployment pipeline" above.
 compose's default profile. The deferral's stated reason — "nothing is asynchronous" — stayed true
 right up to the phase whose job is to make something asynchronous, which is the sequential-earning
 rule working as intended rather than a change of preference. It is also the first item closed by a
-phase that has only just started: the broker arrives **before** anything publishes to it, because the
-outbox and the event contracts are the next increment and neither can be written against a broker
-that does not exist. Those two rows stay on the table above. See "RabbitMQ, in compose's default
-profile" for the shape it arrived in, including the `administrator` tag it accepts and the credential
-guard hole it exposed.
+phase that has only just started: the broker arrived **before** anything published to it, because the
+outbox and the event contracts were the next increment and neither could be written against a broker
+that did not exist. Those increments have since landed — the outbox is the paragraph below, the
+consumers and their inboxes are **D16** and **O20** — so this paragraph records the ordering, not the
+current state. See "RabbitMQ, in compose's default profile" for the shape it arrived in, including
+the `administrator` tag it accepts and the credential guard hole it exposed.
 
 **The outbox was on this list until Phase 2 opened it too, one increment behind the broker.** Added
 2026-10-23 on Ordering's producer side only: `outbox_messages`, an `OutboxPublisher` hosted service
-and an `OrderPlaced` contract. Nothing consumes the message and reservation is still synchronous, so
-a placement behaves exactly as it did before — see
-`src/AgenticShop.Ordering/docs/DECISIONS.md` → **O19**. The sequencing is the interesting part: the
-broker landed first precisely because an outbox without somewhere to publish is dead weight, and the
-outbox landed before any consumer because publishing without one is the dual-write bug it exists to
-prevent. Each arrived when the increment before it made it necessary, not before.
+and an `OrderPlaced` contract — see
+`src/AgenticShop.Ordering/docs/DECISIONS.md` → **O19**. Nothing consumed the message when it landed
+and reservation was still synchronous, so a placement behaved exactly as it did before; both changed
+in the two increments that followed, when Stock's `OrderPlacedConsumer` (**D16**) and Ordering's
+`StockOutcomeConsumer` (**O20**) were registered and the synchronous reserve was deleted. The
+sequencing is the interesting part: the broker landed first precisely because an outbox without
+somewhere to publish is dead weight, and the outbox landed before any consumer because publishing
+without one is the dual-write bug it exists to prevent. Each arrived when the increment before it
+made it necessary, not before.
 
 The correction this row carried is worth keeping now that the outbox exists, because it changed where
 the row went. Placement runs **two** `SaveChangesAsync` calls: the idempotency claim in `ClaimAsync`,

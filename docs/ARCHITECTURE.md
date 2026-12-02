@@ -24,9 +24,11 @@ AgenticShop is an educational backend whose purpose is to reach a distributed ar
 the previous phase creates the problem that justifies them, not because they are best practice
 in the abstract.
 
-Three independently deployed ASP.NET Core hosts. They communicate over HTTP today; Phase 2's
-messaging is built and tested on both sides but **not registered**, so no message flows in the
-shipped system and the synchronous path is still the only one:
+Three independently deployed ASP.NET Core hosts. Ordering reads Catalog over HTTP — its only typed
+client — and reaches Stock through RabbitMQ in both directions: `OrderPlaced` out, answered by
+`StockCommitted` or `StockReservationRejected`, consumed by Stock's `OrderPlacedConsumer` and
+Ordering's `StockOutcomeConsumer`. Placement answers 202 with a `Pending` order that the outcome
+consumer settles. The three hosts, each with its own database and role:
 
 | Service | Port | Database | Role | Status |
 |---|---|---|---|---|
