@@ -5,17 +5,18 @@ gradually from three simple HTTP services into a distributed e-commerce platform
 
 ## Stack
 
-C# · .NET 10 (LTS) · ASP.NET Core · PostgreSQL 17 · EF Core 10 · Docker
+C# · .NET 11 · ASP.NET Core · PostgreSQL 17 · EF Core 11 · Docker
 
-> The original brief specified .NET 11. As of September 2026 that is still
-> pre-release (GA is November 2026), so the solution targets `net10.0`. Moving to
-> 11 later is a `TargetFramework` change in `Directory.Build.props` plus package bumps.
+> The solution targets `net11.0`. .NET 11 went GA in November 2026 and SDK 11.0.100
+> is pinned in `global.json`; the bump was done on 2026-12-02 with no schema change.
 
 ## Architecture
 
 Three independently deployed ASP.NET Core hosts, sharing one cross-cutting library
-(`AgenticShop.Shared`). They communicate over HTTP today; RabbitMQ arrives with Phase 2's
-events. There is no gateway or service discovery yet — each is deliberately introduced
+(`AgenticShop.Shared`). Ordering reads Catalog over HTTP — its only typed client — and reaches Stock
+through RabbitMQ in both directions: it publishes `OrderPlaced`, Stock's consumer takes every line of
+an order or none and answers `StockCommitted` or `StockReservationRejected`, and Ordering's consumer
+settles the order. There is no gateway or service discovery yet — each is deliberately introduced
 later, when it starts paying for itself. See **Roadmap**.
 
 | Service | Port | Database | Role | Responsibility | Status |
@@ -113,7 +114,7 @@ shares; the service files document only what differs.
 
 ## Prerequisites
 
-- .NET SDK 10.0.400 (pinned in `global.json`)
+- .NET SDK 11.0.100 (pinned in `global.json`)
 - Docker Desktop, running — required for PostgreSQL and for the integration tests
 
 ## Getting started

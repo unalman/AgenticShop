@@ -315,8 +315,8 @@ when every substring still matches, so a compose reformat needs the suite run ra
 **`container_name: agenticshop-db` is hardcoded.** *Low.* Prevents running two stacks on one
 machine — a second worktree, or a CI job alongside local development.
 
-**`global.json` pins `10.0.400` with `rollForward: latestFeature`.** *Low.* Rejects a machine
-that only has `10.0.1xx`. Deliberate for reproducibility, but it will surprise a new contributor.
+**`global.json` pins `11.0.100` with `rollForward: latestFeature`.** *Low.* Rejects a machine
+that only has `10.x` or earlier. Deliberate for reproducibility, but it will surprise a new contributor.
 
 **`CentralPackageTransitivePinningEnabled` is repo-wide.** *Info.* Any future `PackageVersion`
 entry also overrides transitive versions of that package everywhere, so adding a direct reference
@@ -490,7 +490,7 @@ them shipped past a green test suite.
 | `ArgumentException.Message` leaked to clients as `detail`, live-observed as `price ('-5,00') … (Parameter 'price')` | reading an actual response body | `ARCHITECTURE.md` §4.7 invariant 3 |
 | Handled rejections logged EF's "see the inner exception" wrapper instead of the `SqlState` | reading a real log line | `DECISIONS.md` → log the whole chain |
 | A routine duplicate-key 409 emitted ~40 lines of Error-level stack trace | a task-notification log tail | `DECISIONS.md` → handler decides severity |
-| `UseXminAsConcurrencyToken()` does not exist in Npgsql 10 | the compiler | `ARCHITECTURE.md` §4.3 |
+| `UseXminAsConcurrencyToken()` does not exist in Npgsql 10 or 11 | the compiler | `ARCHITECTURE.md` §4.3 |
 | `UseSnakeCaseNamingConvention()` placement · no `JsonContentAs<T>()` · `HttpValidationProblemDetails` namespace · obsolete parameterless `PostgreSqlBuilder()` · inaccessible `ValidationProblemHttpResult` · read-only `PostgresException` fields | the compiler | `ARCHITECTURE.md` §5.4 |
 | `dotnet run` silently overrides the environment; a smoke test ran migrations and crashed | a startup crash | `DECISIONS.md` → `launchSettings.json` |
 | Cross-cutting code was copied into all three services (~500 lines each), so a fix to the skeleton had to be applied three times — and the copies had already drifted in their doc comments | the 2026-09-24 decision's own trigger, fired before the third copy was written | `DECISIONS.md` → shared infrastructure library |

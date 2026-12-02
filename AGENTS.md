@@ -73,7 +73,7 @@ docker compose exec db bash /usr/local/bin/verify-db-isolation   # 22 checks; no
 
 ## 4. Technology
 
-.NET 10 (`net10.0`) · ASP.NET Core **Minimal APIs**, no controllers · PostgreSQL 17 via EF Core ·
+.NET 11 (`net11.0`) · ASP.NET Core **Minimal APIs**, no controllers · PostgreSQL 17 via EF Core ·
 RabbitMQ 4 in compose, which Ordering publishes to through an outbox · xunit + FluentAssertions with
 Testcontainers · `.slnx`. The full stack, its versions and where each is pinned:
 `docs/TECHNOLOGY.md`.
@@ -84,9 +84,6 @@ Testcontainers · `.slnx`. The full stack, its versions and where each is pinned
 - `dotnet-tools.json` pins `dotnet-ef`. Run `dotnet tool restore`.
 - `.gitattributes` forces **LF** on `*.sh`; a CRLF script fails inside the container.
 - `dotnet` CLI output is **Turkish-localised**: filter on `Hata`, `Uyarı`, `Başarılı`, `Başarısız`.
-- **Do not bump the TFM to `net11.0`.** .NET 11 is GA and SDK 11.0.100 is installed here, so the old
-  "pre-release, not installed" reason no longer holds. The TFM stays `net10.0` until that move is
-  decided on its own (`docs/DECISIONS.md` → "Target `net10.0`, not `net11.0`"); SDK 11 builds it cleanly.
 
 ## 5. Coding conventions
 
@@ -108,7 +105,7 @@ otherwise guess wrong.
   from those, never from `Message`. `ArgumentException` cannot express a 409.
 - **EF Core (§4.3).** Optimistic concurrency is mandatory on every entity —
   `builder.Property<uint>("xmin").IsConcurrencyToken().ValueGeneratedOnAddOrUpdate();` which emits
-  no DDL, because `UseXminAsConcurrencyToken()` **does not exist in Npgsql 10**. The token guards
+  no DDL, because `UseXminAsConcurrencyToken()` **does not exist in Npgsql 10 or 11**. The token guards
   only the *write*: when one handler **mutates** on a decision spanning **two rows**, read them in
   **one statement**, or two READ COMMITTED snapshots can hand it a mixed-vintage pair and turn a
   plain conflict into a 500 (Stock **D15**). Never `HasDefaultValue` on a non-nullable `bool`: an

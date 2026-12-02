@@ -21,21 +21,38 @@ is changed deliberately rather than drifted away from.
 
 ## Platform and toolchain
 
-### Target `net10.0`, not `net11.0`
+### Target `net11.0` — superseded `net10.0` on 2026-12-02
 
-**Context.** The original brief specified .NET 11 / ASP.NET Core 11. As of September 2026
-.NET 11 is still pre-release (GA November 2026) and no 11.x SDK is installed; the newest
-present is 10.0.400.
+**The original decision, kept because its reasoning was right at the time.** The brief specified
+.NET 11 / ASP.NET Core 11. As of September 2026 .NET 11 was still pre-release (GA November 2026) and
+no 11.x SDK was installed; the newest present was 10.0.400. Targeting `net10.0`, the current LTS, was
+raised with the project owner, who chose LTS over installing a preview SDK. A preview SDK means
+pre-release EF Core packages, floating Docker tags and builds that can break between sessions — a
+poor trade for an educational project. .NET 10 is supported to November 2028. The revisit condition
+was ".NET 11 GA", and the prediction was that nothing in the codebase is 10-specific.
 
-**Decision.** Target `net10.0`, the current LTS. Raised with the project owner, who chose LTS
-over installing a preview SDK.
+**Revised 2026-12-02 — the condition is met and the move is done.** .NET 11 is GA, SDK 11.0.100 is
+installed and `global.json` pins it. The solution targets `net11.0`.
 
-**Why.** A preview SDK means pre-release EF Core packages, floating Docker tags and builds
-that can break between sessions — poor trade for an educational project. .NET 10 is supported
-to November 2028.
+**What made it cheap, measured rather than assumed.** All ten packages on the 10.0.x line had 11.x
+releases, including the two that usually lag — `Npgsql.EntityFrameworkCore.PostgreSQL` and
+`EFCore.NamingConventions`, both 11.0.0. The edit was `Directory.Build.props`, ten `PackageVersion`
+lines, `dotnet-tools.json` and two Dockerfile ARGs. CI needed nothing, because it reads
+`global-json-file` rather than a hardcoded `dotnet-version`.
 
-**Revisit.** After .NET 11 GA. It is a `TargetFramework` change in `Directory.Build.props`
-plus package bumps; nothing in the codebase is 10-specific.
+**The risk that did not materialise.** The concern was never the edit. It was that EF Core 11 would
+want new migrations for an unchanged model — a schema change rather than a version bump — and that a
+new TFM would introduce analyzer warnings under `TreatWarningsAsErrors`. Neither happened:
+`dotnet build` **0 warnings, 0 errors**, and `dotnet ef migrations has-pending-model-changes
+--configuration Release` answered "No changes have been made to the model since the last migration"
+for **all three** services. Full suite **505 passing, 0 failed**, every project reporting `(net11.0)`.
+No migration was regenerated and no schema moved, so the original prediction held.
+
+**What did not change.** The version-independent packages were not bumped: OpenTelemetry,
+`RabbitMQ.Client`, `Scalar.AspNetCore`, Testcontainers, xunit, FluentAssertions. PostgreSQL stays 17.
+`UseXminAsConcurrencyToken()` still does not exist in Npgsql 11.0.0 — re-checked against its shipped
+XML docs — so the manual `xmin` configuration `ARCHITECTURE.md` §4.3 prescribes is unchanged, and the
+guard row in `KNOWN-ISSUES.md` now reads "Npgsql 10 or 11".
 
 ### `.slnx` rather than `.sln`
 
@@ -85,7 +102,12 @@ within a major.
 blast radius grows with the file.
 
 **Revisit.** When a Npgsql provider release targets a newer Relational, the pinning can be
-dropped. The second trigger recorded here has fired: CI exists as of 2026-10-22, and
+dropped. **Partly fired 2026-12-02:** Npgsql 11.0.0 asks for Relational `[11.0.0, 12.0.0)` — a range
+whose floor matches what Design 11.0.0 asks, where 10.0.3 pinned an exact lower version. The specific
+mismatch that motivated this is therefore gone at the current versions. The setting is **kept**: it is
+repo-wide insurance against the next provider/Design skew, and dropping it is a separate change that
+needs its own build to prove `MSB3277` stays away. The second trigger recorded here has also fired:
+CI exists as of 2026-10-22, and
 `dotnet list package --vulnerable` was deliberately **not** added along with it — see "CI as a drift
 gate, not a deployment pipeline" for what that pipeline declined and why.
 
@@ -379,7 +401,8 @@ must be refreshed from `.env.example`.
 ### `xmin` as the concurrency token, declared as a `uint` shadow property
 
 **Context.** `UseXminAsConcurrencyToken()` is the documented Npgsql approach and **does not exist
-in Npgsql 10** — verified against the assembly binary, not just the XML docs.
+in Npgsql 10** — verified against the assembly binary, not just the XML docs. **Re-checked on 11.0.0
+when the TFM moved (2026-12-02): still absent**, so this decision is unchanged by the migration.
 
 **Decision.** Declare it manually instead:
 

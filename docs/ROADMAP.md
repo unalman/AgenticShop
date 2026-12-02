@@ -384,12 +384,15 @@ a real value.
 
 Not committed to. Event sourcing on Ordering, multi-tenancy, progressive delivery.
 
-Also: **bump to `net11.0`**. The condition this waited on is met — .NET 11 is GA, SDK 11.0.100 is
-installed, and `global.json` already pins it. Measured 2026-12-02: all ten packages on the 10.0.x line
-have 11.x releases, including the two that usually lag (`Npgsql.EntityFrameworkCore.PostgreSQL` and
-`EFCore.NamingConventions`, both 11.0.0). The edit is small — `Directory.Build.props`, ten
-`PackageVersion` lines, `dotnet-tools.json`, two Dockerfile ARGs; CI needs nothing because it reads
-`global.json` rather than a hardcoded version. **The cost is not the edit, it is the verification:**
-EF Core 11 may want new migrations for an unchanged model, which the CI drift gate would catch, and a
-new TFM can introduce analyzer warnings under `TreatWarningsAsErrors`. Kept here rather than done
-early, because a schema change is not a version bump. See `DECISIONS.md`.
+Also: **bump to `net11.0` — done 2026-12-02.** The condition this waited on was met (.NET 11 GA, SDK
+11.0.100 installed, `global.json` already pinned it) and all ten packages on the 10.0.x line had 11.x
+releases, including the two that usually lag (`Npgsql.EntityFrameworkCore.PostgreSQL` and
+`EFCore.NamingConventions`, both 11.0.0). The edit was what it predicted — `Directory.Build.props`, ten
+`PackageVersion` lines, `dotnet-tools.json`, two Dockerfile ARGs; CI needed nothing because it reads
+`global.json` rather than a hardcoded version. **Measured outcome:** `dotnet build` → 0 warnings, 0 errors
+under `TreatWarningsAsErrors`; `dotnet ef migrations has-pending-model-changes --configuration Release`
+→ "No changes have been made to the model since the last migration" for **all three** services, so the
+drift gate passed and **no migration regeneration was needed — this was not a schema change**; the full
+suite → 505 passing, 0 failed, every project reporting `(net11.0)` (Shared 45 unit · Catalog 68 unit + 44
+integration · Stock 82 unit + 49 integration · Ordering 136 unit + 81 integration). Neither risk named
+below materialised. See `DECISIONS.md` → "Target `net11.0`".

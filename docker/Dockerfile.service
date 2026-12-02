@@ -12,8 +12,8 @@
 # arrive without a repository edit. The SDK is nevertheless constrained to the band global.json
 # pins, because global.json is copied into the build. The reasoning, and what floating costs, is
 # in docs/DECISIONS.md.
-ARG DOTNET_SDK_TAG=10.0
-ARG DOTNET_RUNTIME_TAG=10.0
+ARG DOTNET_SDK_TAG=11.0
+ARG DOTNET_RUNTIME_TAG=11.0
 
 # -------------------------------------------------------------------------------------------
 # Build and publish, framework-dependent: the runtime itself comes from the base image below.

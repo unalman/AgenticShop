@@ -135,18 +135,18 @@ Run it after any change to `init-dbs.sh` or `docker-compose.yml`.
 
 ## 3. Build and dependency management
 
-- **`Directory.Build.props`** — `TargetFramework net10.0`, `LangVersion latest`, `Nullable`,
+- **`Directory.Build.props`** — `TargetFramework net11.0`, `LangVersion latest`, `Nullable`,
   `ImplicitUsings`, **`TreatWarningsAsErrors`**, `EnforceCodeStyleInBuild`. One place keeps
   all nine eventual projects on the same TFM.
 - **`Directory.Build.targets`** — the boundary guard above.
 - **`Directory.Packages.props`** — central package management. Every `PackageReference` omits
   `Version`. `CentralPackageTransitivePinningEnabled` is on; see `DECISIONS.md`.
-- **`global.json`** — SDK `10.0.400`, `rollForward: latestFeature`. Rejects a machine with
-  only `10.0.1xx`.
-- **`dotnet-tools.json`** at the repository root pins `dotnet-ef` 10.0.12. Both
+- **`global.json`** — SDK `11.0.100`, `rollForward: latestFeature`. Rejects a machine with
+  only `10.x` or earlier.
+- **`dotnet-tools.json`** at the repository root pins `dotnet-ef` 11.0.0. Both
   `./dotnet-tools.json` and `./.config/dotnet-tools.json` are valid manifest locations;
   `dotnet tool restore` finds either.
-- **`AgenticShop.slnx`** — the XML solution format, which is the SDK 10 default. Chosen over
+- **`AgenticShop.slnx`** — the XML solution format, which has been the SDK default since 10. Chosen over
   `.sln` because `.sln` embeds project GUIDs and is a merge-conflict magnet when projects are
   added in parallel. Solution folders: `src`, `tests`.
 - **`.gitattributes`** — `*.sh text eol=lf`. A CRLF shell script fails inside the PostgreSQL
@@ -310,8 +310,9 @@ in the `DbContext`, which is a primary-constructor one-liner over `DbContextOpti
 builder.Property<uint>("xmin").IsConcurrencyToken().ValueGeneratedOnAddOrUpdate();
 ```
 
-`UseXminAsConcurrencyToken()` **does not exist in Npgsql 10** — verified against the assembly
-binary, not just the XML docs. Instead `NpgsqlPostgresModelFinalizingConvention` detects any
+`UseXminAsConcurrencyToken()` **does not exist in Npgsql 10 or 11** — verified against the assembly
+binary for 10, and again against the shipped XML docs on the bump to 11.0.0. Instead
+`NpgsqlPostgresModelFinalizingConvention` detects any
 `uint` concurrency token generated `OnAddOrUpdate` and maps it to the `xmin` system column.
 
 The migration file contains an `AddColumn<uint>("xmin", type: "xid")` operation, but
