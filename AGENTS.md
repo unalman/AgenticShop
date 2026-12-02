@@ -215,11 +215,12 @@ each deferral, including the few with no assigned phase: `docs/DECISIONS.md`.
 
 **Still deferred — do not add:**
 
-**Redis · authentication / authorization · Kubernetes / Helm · API gateway (YARP) ·
+**Authentication / authorization · Kubernetes / Helm · API gateway (YARP) ·
 CQRS · DDD tactical patterns · event sourcing.**
 
-Also do not add at this size: repository or service layers, an `Application` layer, a mediator,
-`Result<T>` monads, a mapping framework, domain-event plumbing, or a `Money` value object.
+Also do not add at this size: a cache (Redis or otherwise), repository or service layers, an
+`Application` layer, a mediator, `Result<T>` monads, a mapping framework, domain-event plumbing,
+or a `Money` value object.
 
 The ordering matters: retrying without idempotency keys double-reserves stock; an outbox without
 a broker is dead weight; CQRS without read pressure is ceremony.

@@ -394,8 +394,7 @@ reservation-expiry worker is Phase 3, and the query that finds such an order is 
 `src/AgenticShop.Ordering/docs/DECISIONS.md` → O19, O20.
 
 **Phase 3 — Data and scale**
-Redis caching and idempotency store · reservation-expiry worker · read models ·
-consumer-driven contract tests.
+Reservation-expiry worker · read models · consumer-driven contract tests.
 
 **Phase 4 — Platform**
 YARP gateway · Kubernetes · service discovery and mTLS · load and chaos testing.

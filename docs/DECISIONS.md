@@ -869,7 +869,7 @@ Each was considered and declined, with the phase that would justify it:
 | Declined | Why not yet |
 |---|---|
 | Inbox | Consumer-side deduplication. **Implemented in Stock but not registered** — `InboxMessage`, its table and the consumer that writes it exist and are tested against a real broker, while `Program.cs` starts neither, so the shipped system still has one reservation path. It moves from "declined" to "live" in the increment that deletes the synchronous reserve. Its prerequisite was settled first: `OrderPlaced` has carried a stable message id since the first event was designed, which is the part that was cheap to decide early and expensive to retrofit |
-| Redis | No cache pressure, no distributed idempotency store to hold |
+| Redis | No cache pressure, and the store it was meant to hold already exists: `OrderIdempotencyKey` is a PostgreSQL table in Ordering's own database, reached through `OrderingDbContext.IdempotencyKeys`. **Removed from `docs/ROADMAP.md` in December 2026 rather than deferred to a phase** — the project owner's stated target is an MVP deployed to Kubernetes for testing, and a second datastore buys nothing on the way there. It is still not to be added: `AGENTS.md` §8 moved it from "still deferred" to "do not add at this size", which is the honest reason it was declined. Re-earning it needs measured read pressure on Catalog, not a plan |
 | Authentication / authorization | Deferred by the project owner. Adding it later needs a customer identity column on `Order` plus a cross-cutting policy — a migration and a concern, which is why no placeholder seam was pre-built |
 | Kubernetes / Helm, YARP gateway | Phase 4 |
 | CQRS, DDD tactical patterns, event sourcing | No read pressure, no aggregate boundaries to enforce |

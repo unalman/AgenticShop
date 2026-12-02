@@ -267,7 +267,6 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
 
 ## Phase 3 — Data and scale
 
-- Redis: catalog read caching plus a distributed idempotency store
 - Reservation-expiry background worker (the `ExpiresAtUtc` concept deliberately skipped in Phase 0).
   This is what finally lifts a hold stranded by a failed compensation release
 - Read models / projections — CQRS on the read side only, introduced when a real query needs it
