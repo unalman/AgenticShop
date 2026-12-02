@@ -134,10 +134,15 @@ other, so the constant and `ComposeConfigurationTests` are duplicated deliberate
 
 ## D14 · Status stored as a string with a `CHECK`, not an integer
 
-So reservation state is readable in `psql`, which matters once Phase 2 adds sagas and
-reconciliation. Cost: `HasConversion<string>()` plus a `varchar(20)`. A new enum member without a
-matching CHECK update fails loudly at insert time — the intended behaviour, since the schema and
-the enum are one vocabulary. `ContractSchemaAlignmentTests` asserts the two lists agree.
+So reservation state is readable in `psql`. The reason given when this was decided — that Phase 2 would
+add sagas and reconciliation — did not come true; the saga was removed from the plan (Ordering **O22**).
+The need is live anyway and needs no future justification: a stranded order is found on the Ordering
+side by `status = 'Pending' AND updated_at_utc IS NULL`, and diagnosing a dead-lettered delivery
+(**D17**) means reading which reservations its outcome refers to and what state they are in. Both are
+`psql` queries, and both are questions people ask today. Cost: `HasConversion<string>()` plus a
+`varchar(20)`. A new enum member without a matching CHECK update fails loudly at insert time — the
+intended behaviour, since the schema and the enum are one vocabulary. `ContractSchemaAlignmentTests`
+asserts the two lists agree.
 
 ## D15 · The settle path reads the reservation and its stock item in one statement
 

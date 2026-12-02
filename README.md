@@ -347,9 +347,10 @@ them left the loser deciding from a stale `Pending` reservation and a fresh `Res
 **0 × 500 across 45,000 requests**, and now guarded by a statement count rather than a burst.
 `src/AgenticShop.Stock/docs/DECISIONS.md` → D15.
 
-**Phase 2 — Asynchronous messaging** ← the inflection point *(in progress)*
+**Phase 2 — Asynchronous messaging** *(complete)*
 ~~RabbitMQ~~ **done** · ~~outbox~~ **done** · ~~replace synchronous reservation with events~~ **done**
-· saga with compensation · dead-letter queues.
+· ~~dead-letter queues~~ **done** · ~~saga with compensation~~ **removed, never built** (Ordering
+**O22**).
 
 The broker is in compose's **default** profile rather than behind `full`: it has no host-process
 equivalent and no port to collide with, so hiding it would leave `dotnet watch` with nothing to

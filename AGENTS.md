@@ -19,7 +19,7 @@ evolved gradually into a distributed e-commerce backend. **The deferrals in §8 
 do not "improve" the project by adding infrastructure it has declined, and see `docs/ROADMAP.md`
 for what each phase unblocks.
 
-**Phase 0 and Phase 1 complete; Phase 2 is in progress.** All three services are implemented:
+**Phase 0, Phase 1 and Phase 2 complete; Phase 3 is next.** All three services are implemented:
 **Catalog** is the reference every convention originates from, **Stock** follows it with the
 deliberate divergences recorded in §10, **Ordering** is the orchestrator — the only service with
 outbound calls, and the one that forced the conventions to be re-derived rather than copied.
@@ -251,8 +251,10 @@ both publishers now that queues are bound. **Dead-letter queues** are built in b
 **D17**, Ordering **O21**): every path that cannot process a delivery nacks with `requeue: false` into
 `stock.order-placed.dlq` / `ordering.stock-outcomes.dlq`, reached through the default exchange. The
 routing-key override is **required**, not cosmetic — the default exchange routes by queue name, so
-without it the dead-lettered message is dropped, and the original key survives only in `x-death`. The
-saga and consumer retry stay deferred. Nothing else on the list above has been unblocked.
+without it the dead-lettered message is dropped, and the original key survives only in `x-death`. Consumer
+retry stays deferred. **The saga left the plan rather than the phase** (Ordering **O22**): its three
+jobs lost their subject when the confirm phase was deleted, and no later phase reintroduces one. Do not
+add it. Nothing else on the list above has been unblocked.
 
 Three of those carry a rule that is easy to get wrong, and only one of them is fully test-guarded.
 **A health check that calls another service must carry the `ready` tag**, or it lands on `/health` and

@@ -263,16 +263,20 @@ complete.
 **An order whose outcome never arrives stays `Pending` forever.** *Medium · Phase 3.* **This stopped
 being hypothetical when the synchronous path was deleted**: every order is now written `Pending` and
 depends on an outcome event to settle, so this is the live failure mode of the design rather than a
-corner of it. If Stock's consumer drops a message — it does, after losing the `stock_items`
-concurrency race twice, because there is no dead-letter queue to put it in — or if the outcome is lost
-on the way back, Ordering never hears and the order is stranded. Nothing resolves it: there is no
+corner of it. If Stock's consumer cannot process a message — which it does after losing the
+`stock_items` concurrency race twice — the delivery is now **dead-lettered rather than discarded**
+(Stock **D17**), so the body survives and is replayable; but nothing replays it, Ordering never hears,
+and the order is still stranded. The same holds if the outcome is lost on the way back, or if Ordering
+dead-letters it (**O21**). Nothing resolves it: there is no
 timeout, no poller and no worker other than the two message pumps. Accepted rather than overlooked,
 because the fix is Phase 3's reservation-expiry worker and building a timer now would be the
 repository's first piece of scheduling machinery. Until then a stranded order is findable by query
 (`status = 'Pending'` and `updated_at_utc IS NULL`, which is why that column is nullable rather than
-defaulted to the placement time) but not self-healing. Note the asymmetry with the old residual this
-replaced: that one lost an order row entirely and was invisible without a cross-database query, while
-this one leaves a findable row that says exactly what is wrong.
+defaulted to the placement time) but not self-healing. **What the dead-letter queues changed is the
+evidence, not the outcome:** the message is now inspectable and the order was always findable, so
+neither side is invisible any more — but neither advances without a human or a worker. Note the
+asymmetry with the old residual this replaced: that one lost an order row entirely and was invisible
+without a cross-database query, while this one leaves a findable row that says exactly what is wrong.
 
 **The outcome consumer trusts Stock's echo of the lines.** *Low.* `StockCommitted` carries the product
 ids and quantities Stock held, and the consumer transitions the order without reconciling them against

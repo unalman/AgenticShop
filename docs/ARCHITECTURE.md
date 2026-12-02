@@ -321,9 +321,15 @@ Confirmed two ways in all three services: `dotnet ef migrations script` contains
 carry `RETURNING xmin;` so EF can refresh the token.
 
 Note that the token being *declared* is not the same as it being *exercised*. Catalog's guards a
-price edit, Stock's prevents overselling and is proven by parallel tests, and Ordering's is
-currently inert — a Phase 0 order is written once and never updated, so no conflict can arise.
-It is declared anyway because it is mandatory on every entity and Phase 2's saga will need it.
+price edit, Stock's prevents overselling and is proven by parallel tests. Ordering's was inert through
+Phase 0 — a Phase 0 order is written once and never updated — and is live now: `StockOutcomeConsumer`
+settles a persisted `Pending` order with an UPDATE (`order.Confirm()` / `order.Fail()`, then
+`SaveChangesAsync`), so two deliveries racing on one row collide on the token. It was declared before
+that ever happened because optimistic concurrency is mandatory on every entity regardless of whether a
+write path exists yet; the reason predicted at the time — "Phase 2's saga will need it" — did not come
+true, and the saga was removed rather than built (Ordering **O22**). What actually exercised it was the
+consumer, and only on the consumer path: no HTTP route mutates a persisted order. See Ordering
+**O13**'s revision.
 
 Without a concurrency token two overlapping writes both succeed and the second silently discards
 the first. The stakes differ per service — a lost price edit on `Product`, overselling on

@@ -122,9 +122,13 @@ its key; later and two concurrent requests can both reach Reserve under the same
 can observe a half-placed order, and there is no second write to fail between. The key's completion
 rides in the same transaction, which is what closes the window a retry would otherwise exploit.
 `Pending` remains in
-the enum and in the `CHECK` because it is the construction state and because Phase 2's saga writes the
-order *before* Stock replies — at which point a persisted `Pending` becomes the normal case and needs
-the migration that introduces it.
+the enum and in the `CHECK` because it is the construction state — and, since the flip that deleted the
+synchronous path, because it is now genuinely persisted: `OrderPlacer.WriteAsync` writes the row as
+`Pending` in the same transaction as the `OrderPlaced` outbox row, `POST /orders` answers 202, and
+`StockOutcomeConsumer` settles it. What was expected here was that Phase 2's *saga* would be what wrote
+the order before Stock replied; it was the consumer instead, and the saga was removed rather than built
+(**O22**). No migration was needed after all — `Pending` was already an enum member and already listed in
+`ck_orders_status_known`, which is why the vocabulary carried straight through the flip.
 
 The cost is stated plainly in §5: writing last means a process death mid-confirm leaves Stock holding
 confirmed reservations for an order that was never written anywhere.
@@ -339,8 +343,11 @@ assertion only fails while something happens to be listening.
 That is the whole surface. There is **no list endpoint**: a status-filtered list would be the
 operator's way into `PartiallyConfirmed` orders, but it would need paging to be safe, and Catalog's
 paging is explicitly not house style. Phase 0 does not need one — the 409 and 502 bodies carry the
-order id and `GET /api/v1/orders/{id}` returns the whole record. Phase 2's saga needs a work queue,
-which is a different thing.
+order id and `GET /api/v1/orders/{id}` returns the whole record. A work queue was expected to arrive with
+Phase 2's saga; the saga was removed rather than built (**O22**), and what exists is a broker queue —
+`ordering.stock-outcomes` with its dead-letter queue (**O21**) — which is still a different thing from a
+paginated read. The gap this leaves is scheduling, not surface: nothing replays a dead-lettered outcome or
+settles an order whose outcome never came, and that is Phase 3's worker.
 
 There is **no route that mutates a persisted order** — no cancel, no confirm-later. That is what makes
 the row write-once, `Pending` unpersisted, and `xmin` currently inert.
@@ -429,7 +436,8 @@ Still unexercised, and named so nobody assumes otherwise:
 - **Reconciliation as a process.** Nothing drives a settled order forward or notices one that never
   settled. The residual is not `PartiallyConfirmed` — no path can write that status any more — but an
   order left `Pending` because its outcome never arrived, which `status = 'Pending' AND
-  updated_at_utc IS NULL` finds. A saga or an expiry worker is what would close it. Phase 3.
+  updated_at_utc IS NULL` finds. An expiry worker is what would close it — a saga would not, and is
+  removed from the plan (**O22**): there is one step to settle, not several to orchestrate. Phase 3.
 
 Idempotent placement was on this list until Phase 1 closed it; a stranded claim is the smaller
 residual that replaced it, and it is in `KNOWN-ISSUES.md`. Resilience was on it too, and Phase 1

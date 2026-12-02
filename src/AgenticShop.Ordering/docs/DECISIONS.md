@@ -41,7 +41,10 @@ grows. Settling inside the request is also what makes the confirm-phase problem 
 than after a queue exists to hide it behind.
 
 **Revisit.** Phase 2 replaces this with `OrderPlaced` → Stock consumes → `StockCommitted`, at which
-point the order is written as `Pending` first and a saga drives it.
+point the order is written as `Pending` first and a saga drives it. **Corrected 2026-12-02:** the
+first half happened, the second did not. Phase 2 deleted the synchronous path without a saga —
+`StockOutcomeConsumer` settles the `Pending` row (**O20**), and one step leaves nothing to orchestrate
+(**O22**). This revisit condition is met; there is no saga left to wait for.
 
 ## O3 · Statuses `Pending | Confirmed | Failed | PartiallyConfirmed` — **revised 2026-09-24**
 
@@ -65,6 +68,18 @@ the three can truthfully describe "some lines shipped and cannot be un-shipped".
 written exactly once, after reservation, confirmation and reconciliation have all finished, and it is
 written already terminal. `Pending` stays in the enum and in the `CHECK` as the construction state and
 for Phase 2's saga.
+
+**Corrected 2026-12-02.** The final clause no longer holds, and neither does the constraint above it.
+Phase 2 deleted the synchronous path instead of adding a saga (Ordering **O22**), and `Pending` became
+the persisted acceptance state on its own: `OrderPlacer.WriteAsync` writes the row as `Pending` in the
+same transaction as the `OrderPlaced` outbox row, `POST /orders` answers 202, and `StockOutcomeConsumer`
+settles it later. No migration was needed — `Pending` was already an enum member, already in
+`ck_orders_status_known` — which is why the vocabulary survived the flip untouched. Of the three tests
+below, only `PendingIsTheOnlyNonTerminalStatus` still asserts what this entry recorded. The two
+integration tests were removed by the flip rather than quietly kept: `NoOrderIsEverPersistedAsPending`
+asserted the exact opposite of the new behaviour, and a comment at its former location in
+`OrderApiTests.cs` records that it was inverted by design, not weakened, so nobody "restores" the Phase 0
+rule.
 
 **Consequence accepted.** A status that is never persisted is odd on its face, and three tests assert
 the oddity rather than leaving it to be discovered: `PendingIsTheOnlyNonTerminalStatus` on the enum,
@@ -214,8 +229,13 @@ neither Catalog nor Stock, which have no order to name, carries anything they do
 
 **Why no list.** A status-filtered list would be the operator's way into `PartiallyConfirmed` orders,
 but it would need paging to be safe, and Catalog's paging is explicitly not house style — Stock has no
-list endpoint for the same reason. Phase 0 does not need one: the failure bodies carry the order id.
-Phase 2's saga needs a durable work queue, which is a different thing from a paginated read.
+list endpoint for the same reason. Phase 0 does not need one: the failure bodies carry the order id. A durable work queue was expected to
+arrive with Phase 2's saga; the saga was removed instead (**O22**), and what exists is a broker queue —
+`ordering.stock-outcomes`, consumed by `StockOutcomeConsumer`, dead-lettered into
+`ordering.stock-outcomes.dlq` (**O21**). That is delivery, and it is still a different thing from a
+paginated read. What is actually missing is not an endpoint but a replay: nothing resends a
+dead-lettered outcome or settles an order whose outcome never arrived. That is scheduling, and it is
+Phase 3's worker.
 
 **Consequence accepted, and it is a real one.** A `PartiallyConfirmed` order whose id the client never
 recorded — the response was lost — is undiscoverable through the API. Finding it needs `psql`.
@@ -232,14 +252,20 @@ path for confirmed lines that does not exist, and an update path that would make
 `UpdatedAtUtc` could only ever equal `PlacedAtUtc`. A column that implies an update path which does
 not exist is worse than no column: it invites code that uses it.
 
-**Why `xmin` anyway.** Optimistic concurrency is mandatory on every entity, and Phase 2's saga drives
-an order through several states. Adding the token then would mean a migration and a window without
-protection. Declaring it costs no storage and emits no DDL.
+**Why `xmin` anyway.** Optimistic concurrency is mandatory on every entity. Adding the token later would
+mean a migration and a window without protection; declaring it now costs no storage and emits no DDL. The
+reason written here at the time — that Phase 2's saga would drive an order through several states — did
+not come true; the saga was removed (**O22**). What needs the token is narrower and arrived anyway:
+`StockOutcomeConsumer` settles a persisted order with an UPDATE, so two deliveries of different outcome
+messages can race on one row. See the revision below.
 
 **Honest about the consequence:** the token never fires in Phase 0, so the handler's
-`DbUpdateConcurrencyException` arm is unreachable and untested by any real conflict. It is kept
-because the arm is part of the copied skeleton and because Phase 2 will need it, and the divergence
-between "declared" and "exercised" is recorded rather than hidden.
+`DbUpdateConcurrencyException` arm is unreachable and untested by any real conflict. It is kept because
+the arm is part of the copied skeleton and because optimistic concurrency is mandatory on every entity
+whether or not a write path exists yet — and the divergence between "declared" and "exercised" is recorded
+rather than hidden. The reason given here at the time, that Phase 2 would need it for a saga, did not come
+true (**O22**); the arm did become reachable, but from `StockOutcomeConsumer`, as the revision below
+records.
 
 ### Revised 2026-10-23, Phase 2b-ii — both halves of this entry have now been superseded
 
@@ -301,7 +327,11 @@ Three parts of it are decisions rather than mechanics:
   expiry worker.
 
 **Revisit.** Phase 2, when a saga can drive a `PartiallyConfirmed` order to a resolved state instead
-of recording it.
+of recording it. **This condition can never be met as written — corrected 2026-12-02.** The saga was
+removed rather than built (**O22**), and its subject is gone too: `PartiallyConfirmed` is unreachable
+from the event path and terminal by design, so there is no state to drive it to. **O22** says this
+entry's confirm-phase policy table describes a shape that no longer exists at all; if a second step
+ever arrives, the decision to revisit is O22's, not this one.
 
 ## O15 · Cancellation stops at the first side effect — **added 2026-09-24**
 
@@ -350,7 +380,11 @@ against 10 units. Ordering must therefore *expect* a reserve to fail.
 
 **Why fail fast anyway.** It is honest about Phase 0's guarantees, and the release-all-then-fail
 sequence is the synchronous prototype of saga compensation — so the shape carries into Phase 2
-rather than being thrown away.
+rather than being thrown away. **Corrected 2026-12-02:** it did not carry forward. The compensation
+shape went out with the call it compensated — Stock takes every line or none, so there is no partial
+hold to undo (**O22**) — and the saga that would have inherited the prototype was removed rather than
+built. What survives is local: `ReleaseReservation` and `Released` are kept for a cancellation
+conversation that has not happened, unreachable from this path (Stock **D16**'s revision).
 
 **Consequences to design for.** Compensation must tolerate a release that fails, because a failed
 release leaves stock held against an order that no longer exists; Stock's
@@ -498,7 +532,10 @@ contract forbids reading another service's `detail` to tell them apart (O9).
 
 **Revisit.** Phase 2, when the outbox and saga replace synchronous placement — at which point the
 outbound reserve is a published event with at-least-once delivery and an inbox, and per-request retry
-exemption stops being the mechanism that keeps it safe.
+exemption stops being the mechanism that keeps it safe. **Corrected 2026-12-02:** the outbox replaced
+it (**O19**, **O20**); the saga did not exist and never arrived (**O22**). The condition is met by the
+half that mattered — reserve is now a published event with an inbox, and the retry exemption went with
+the synchronous call.
 
 ---
 
@@ -553,7 +590,8 @@ happened synchronously by the time `WriteAsync` ran, so a `Failed` order was nev
 moved behind the event and the rule inverted as predicted: the row is written `Pending` at acceptance
 and the outcome consumer settles it. What survived is the contract and the row's place in the
 transaction; what did not is the `if` around it. One correction to the prediction: it is the outcome
-consumer that decides, not a saga — a saga is still absent.
+consumer that decides, not a saga — and the saga was removed from the plan rather than left unbuilt
+(**O22**).
 
 **Topology ownership.** Ordering declares the exchange; the consumer declares its own queue and binds
 it. Ordering stays ignorant of who is listening, which is what lets a second consumer subscribe to
@@ -582,8 +620,9 @@ integration tests passing unchanged.
 (**D16**) and this service's `StockOutcomeConsumer` (**O20**) are both registered, and each writes its
 `InboxMessage` in the same `SaveChangesAsync` as the state that row records. Reservation is no longer
 synchronous: the reserve and confirm calls are deleted and the order row is written `Pending` at
-acceptance. A saga, a dead-letter queue and a retry policy on the message are still absent, so the
-rest of the paragraph above stands as history.
+acceptance. A retry policy on the message is still absent, and so was a dead-letter queue at the time —
+**O21** built both services' DLQs since, so of the three only the saga remains unaccounted for, and it
+is removed rather than pending (**O22**). The rest of the paragraph above stands as history.
 
 **Revisit.** Phase 2b — **done 2026-10-23**: the emission point moved to the acceptance write,
 `mandatory` is `true` on both publishers, the consumer-side inbox exists, and the synchronous reserve
@@ -752,6 +791,50 @@ would discard what the queue exists to keep.
 valid settlements, one malformed body, one outcome for a missing order, one canary — and asserts
 `inbox.Count + deadLetters == 5`, with the split exactly 3 and 2. That split is pinnable because the test
 is sequential and deterministic; §6's inequality rule governs races, not a fixed script.
+
+---
+
+## O22 · No saga: the design has one step, not several
+
+**Added 2026-12-02, at the close of Phase 2.**
+
+**Decision.** The saga / process manager is removed from `docs/ROADMAP.md` rather than deferred to a
+later phase, and is not to be added. A scope decision, not a deferral: the item's subject is gone, not
+postponed.
+
+**Context.** The bullet was written in Phase 0, when placement reserved synchronously line by line,
+confirmed each hold, and reconciled ambiguous failures with a read. That shape had several steps, a
+partial outcome (`PartiallyConfirmed`), and a compensation path that could itself fail. A saga was the
+right answer to it, and the bullet correctly listed its prerequisites: the outbox table,
+`UpdatedAtUtc`, and a live `xmin` on `Order`.
+
+**Why it lost its subject.** All three prerequisites landed, and the thing they were prerequisites for
+did not survive:
+
+- *Owning the lifecycle.* Stock takes every line of an order or none and answers with a single outcome,
+  so placement writes `Pending` and `StockOutcomeConsumer` settles it. One step — nothing to
+  orchestrate.
+- *Compensation.* An all-or-nothing hold has no partial state to undo. `StockItem.ReleaseReservation`
+  and the `Released` status are kept for a cancellation conversation that has not happened, and are
+  unreachable from this path (Stock **D16**'s revision).
+- *Driving `PartiallyConfirmed` to a resolved state.* Unreachable from the event path, and terminal by
+  design: a `Confirmed` reservation cannot be released (Stock **D3**, **O10**). There is no state to
+  drive it to.
+
+**What is left is not a saga.** An order accepted and never settled needs a timeout or a poller, and a
+dead-lettered delivery needs something to replay it. Both are scheduling machinery — Phase 3's
+reservation-expiry worker, and the same reason retry policies and DLQ retention were not bundled into
+the dead-letter increment (**O21**).
+
+**What would re-earn it.** A second step. Payment is the obvious one: an order that must reserve stock
+*and* take payment has a partial outcome again, and compensation becomes real. Payment is declined and
+is not on the roadmap, so nothing currently planned reintroduces the subject. If it arrives, this is
+the decision to revisit — not O14, whose confirm-phase policy table describes a shape that no longer
+exists at all.
+
+**The lesson worth keeping.** A prerequisite list can be fully satisfied while the thing it was a
+prerequisite for disappears. "Are the prerequisites done?" is not the same question as "does the
+problem still exist?", and the second is the one this repository's ordering principle actually asks.
 
 ---
 

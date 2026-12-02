@@ -131,9 +131,11 @@ Two indexes carry real weight:
 The foreign key is legitimate *because both tables are in Stock's own database*. The prohibition is
 on keys crossing a service boundary, not on relational integrity within one.
 
-Status is stored as a **string** with a `CHECK`, so `psql` shows `Pending` rather than `0`. Being
-able to read reservation state directly matters once Phase 2 adds sagas. Cost: a
-`HasConversion<string>()` and a `varchar(20)`.
+Status is stored as a **string** with a `CHECK`, so `psql` shows `Pending` rather than `0`. Being able
+to read reservation state directly was justified here by "Phase 2 adds sagas"; the saga was removed
+rather than built (Ordering **O22**), and the need survives it as an operational one — reading which
+reservations a dead-lettered outcome refers to (**D17**), and reconciling what Stock settled against what
+Ordering recorded. Cost: a `HasConversion<string>()` and a `varchar(20)`.
 
 Migration `20260923190112_InitialStock`, applied as `stock_svc`. Verified against the live
 database: `information_schema.columns` returns **0 rows for `xmin`** on both tables, and all three

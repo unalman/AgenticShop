@@ -47,7 +47,7 @@ and what did not; do not restate them here.
 | Settled | Decision | Owner of the detail | Next phase to touch it |
 |---|---|---|---|
 | A reserve that fails after earlier lines were held → release everything, fail the order, **no server-side retry** | fail fast | `src/AgenticShop.Ordering/docs/DECISIONS.md` → **O16** | Phase 1, once idempotency keys make a retry safe |
-| A confirm that fails part-way → terminal `PartiallyConfirmed`, 502, classified by a reconciliation read | reconcile, never undo a confirm | `src/AgenticShop.Ordering/docs/DECISIONS.md` → **O14**, design in that service's `ARCHITECTURE.md` §5 | Phase 2's saga, which can drive it to a resolved state |
+| A confirm that fails part-way → terminal `PartiallyConfirmed`, 502, classified by a reconciliation read | reconcile, never undo a confirm | `src/AgenticShop.Ordering/docs/DECISIONS.md` → **O14**, design in that service's `ARCHITECTURE.md` §5 | **nothing** — the confirm phase was deleted with the synchronous path, so no order reaches this state from the event path and there is nothing left to resolve (Ordering **O22**) |
 | Filter, exception handler and correlation middleware are copied per service | ~~third copy now, extract later~~ **extracted** | `DECISIONS.md` → "Shared infrastructure library" | **done**, first Phase 1 item |
 | Order lines snapshot `ProductName` and `UnitPrice` | standing project invariant | `src/AgenticShop.Ordering/docs/DECISIONS.md` → **O5** | never — it is what keeps order history immutable |
 | `OrderNumber` is derived, not sequenced | no allocation, no sequence to reset | `src/AgenticShop.Ordering/docs/DECISIONS.md` → **O4** | never, unless a sequence is genuinely needed |
@@ -200,7 +200,7 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
 
 ---
 
-## Phase 2 — Asynchronous messaging ← the inflection point
+## Phase 2 — Asynchronous messaging *(complete)*
 
 - ~~RabbitMQ in compose.~~ **Done (2026-10-23).** `rabbitmq:4-alpine` in the **default** profile
   rather than behind `full`: a broker has no host-process equivalent and no port to collide with, so
@@ -276,15 +276,26 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
   **O20**. Prerequisite, settled before either consumer was written and the reason this was not left to
   the increment that needed it: the Phase 2 event contracts must carry a stable message id from the start
   — cheap to decide then, expensive to retrofit
-- Saga / process manager in Ordering owning the order lifecycle and compensation — including
-  driving Phase 0's terminal `PartiallyConfirmed` orders to a resolved state, which a synchronous
-  orchestrator with no worker can only record. A persisted `Pending` order is already the normal case —
-  the flip made it so, without a saga. **Correction:** that needs no status migration. `Pending` is already an `OrderStatus`
-  member, already listed in `ck_orders_status_known`, already emitted verbatim by the initial
-  migration, and already what `Order.Create` sets — Phase 0 wrote the vocabulary and simply never
-  persisted it, and `ContractSchemaAlignmentTests` keeps enum and CHECK in step. What a saga does
-  need is the outbox table, plus `UpdatedAtUtc` and a live `xmin` on `Order` if it updates rows
-  rather than writing each one once
+- ~~Saga / process manager in Ordering owning the order lifecycle and compensation — including
+  driving Phase 0's terminal `PartiallyConfirmed` orders to a resolved state.~~ **Removed from the plan
+  (2026-12-02), not deferred to a later phase.** All three jobs it was written for lost their subject
+  when the confirm phase was deleted. *Owning the lifecycle*: placement writes `Pending` and the
+  outcome consumer settles it — one step, not several, because Stock takes every line or none and
+  answers with a single outcome. *Compensation*: there is no partial hold to undo;
+  `StockItem.ReleaseReservation` is kept but unreachable from this path. *Driving `PartiallyConfirmed`
+  to a resolved state*: that status is unreachable from the event path, and it is terminal by design
+  because a `Confirmed` reservation cannot be released (Stock **D3**, Ordering **O10**). What looked
+  like the one remaining job — an order accepted and never settled — needs a timeout, which is Phase
+  3's worker, not an orchestrator.
+  Its prerequisites all landed: the outbox table, `UpdatedAtUtc`, and a live `xmin` on `Order`. The
+  thing they were prerequisites *for* evaporated, which is the opposite of how a deferred item usually
+  behaves. **Re-earning a saga needs a second step**, and payment is the obvious one — declined, and
+  not on this roadmap. Ordering **O22**.
+  The status-migration correction this bullet used to carry is kept because it was right and is still
+  the reason no migration was ever needed: `Pending` was already an `OrderStatus` member, already
+  listed in `ck_orders_status_known`, already emitted verbatim by the initial migration, and already
+  what `Order.Create` sets. Phase 0 wrote the vocabulary and simply never persisted it;
+  `ContractSchemaAlignmentTests` keeps enum and CHECK in step.
 - ~~Dead-letter queues~~, retry policies, at-least-once semantics. **Dead-letter queues done
   (2026-12-02).** Both consumers nack with `requeue: false` on every path that cannot process a delivery,
   into `stock.order-placed.dlq` and `ordering.stock-outcomes.dlq`, reached through the default exchange
@@ -306,12 +317,49 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
   What changed is that the surviving row records exactly what is wrong, where the old shape lost a row
   entirely and needed a cross-database query to notice.
 
+### What closed the phase
+
+Every item above is done, or removed with its reason recorded. Two changed shape while the phase was
+being built, and both are worth carrying forward.
+
+**The synchronous path was deleted rather than left beside the events.** The consumers were built and
+tested first, while `POST /orders` still reserved synchronously; one commit then registered them and
+deleted the HTTP path. That ordering was deliberate — two live reservation paths would double-hold
+every order — and it is why the dead-code cleanup that followed was its own commit rather than part of
+the behavioural change.
+
+**The saga was planned for a design that no longer exists.** See its bullet above. The lesson is not
+"we skipped a pattern": a prerequisite list can be fully satisfied while the thing it was a
+prerequisite for disappears. The outbox, `UpdatedAtUtc` and a live `xmin` all landed, and the
+multi-step orchestration they were meant to serve had already been reduced to one step by Stock
+becoming all-or-nothing.
+
+**What the phase leaves open, deliberately, and where it went:**
+
+- *An order accepted and never settled.* The dual-write orphan is closed, but this milder exposure
+  replaced it. A dead-lettered delivery is now preserved rather than discarded, so the evidence
+  survives — nothing replays it, so the order still waits. Phase 3's worker.
+- *Retry policies, and pruning either dead-letter queue.* Both need scheduling machinery this
+  repository does not have. Phase 3.
+- *The double-loss and generic-fault dead-letter paths are not deterministically tested.* They need a
+  seam in the consumer. Recorded in `KNOWN-ISSUES.md` rather than papered over with a flaky race.
+- *Consumer-owned contract drift.* Stock and Ordering hold independent assertions on one wire format
+  and nothing forces them to agree. Phase 3's consumer-driven contract tests.
+
+Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **505 tests passing**
+(Shared 45 unit · Catalog 68 unit + 44 integration · Stock 82 unit + 49 integration · Ordering
+136 unit + 81 integration); database isolation **22/22**; harness isolation re-proved by running the
+whole suite with `docker compose stop db`, all 505 green.
+
 ---
 
 ## Phase 3 — Data and scale
 
 - Reservation-expiry background worker (the `ExpiresAtUtc` concept deliberately skipped in Phase 0).
-  This is what finally lifts a hold stranded by a failed compensation release
+  **Its job changed when the confirm phase was deleted:** there is no compensation release left to
+  fail, so what it is for now is the two residuals Phase 2 left — an order accepted and never settled,
+  and a dead-letter queue nothing replays or prunes. It is this repository's first piece of scheduling
+  machinery, which is why retry policies and DLQ retention were not bundled into Phase 2
 - Read models / projections — CQRS on the read side only, introduced when a real query needs it
 - Consumer-driven contract tests (Pact), so services can evolve independently — the answer to
   Ordering's consumer-owned contracts drifting silently
@@ -336,5 +384,12 @@ a real value.
 
 Not committed to. Event sourcing on Ordering, multi-tenancy, progressive delivery.
 
-Also: **bump to `net11.0`** once .NET 11 is GA (November 2026). It is a `TargetFramework` change
-in `Directory.Build.props` plus package bumps — see `DECISIONS.md`.
+Also: **bump to `net11.0`**. The condition this waited on is met — .NET 11 is GA, SDK 11.0.100 is
+installed, and `global.json` already pins it. Measured 2026-12-02: all ten packages on the 10.0.x line
+have 11.x releases, including the two that usually lag (`Npgsql.EntityFrameworkCore.PostgreSQL` and
+`EFCore.NamingConventions`, both 11.0.0). The edit is small — `Directory.Build.props`, ten
+`PackageVersion` lines, `dotnet-tools.json`, two Dockerfile ARGs; CI needs nothing because it reads
+`global.json` rather than a hardcoded version. **The cost is not the edit, it is the verification:**
+EF Core 11 may want new migrations for an unchanged model, which the CI drift gate would catch, and a
+new TFM can introduce analyzer warnings under `TreatWarningsAsErrors`. Kept here rather than done
+early, because a schema change is not a version bump. See `DECISIONS.md`.
