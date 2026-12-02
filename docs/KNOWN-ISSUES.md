@@ -295,12 +295,15 @@ mismatch is impossible. Reconciling costs a `Lines` include and a set comparison
 201. Framework behaviour, so it applies to every service. Good for forward compatibility, but a
 client typo like `"prices": 5` is accepted and silently falls back to the default.
 
-*Narrower and sharper between services than into them.* Ordering deserialises Catalog's and Stock's
-responses into records it declares itself, with only the fields it reads. So a field Catalog *adds*
+*Narrower and sharper between services than into them.* Ordering deserialises Catalog's product
+response into a record it declares itself, with only the fields it reads. So a field Catalog *adds*
 is harmless, and a field Catalog *renames* yields a default rather than an error — a product with no
-name, a reservation with no status. The status case is guarded, because a blank status would classify
-as neither confirmed nor pending and would strand a hold silently; the name case is not.
-Consumer-driven contract tests are Phase 3.
+name snapshotted onto an order line. That name case is now guarded two-sided: Catalog's
+`ProductResponseContractTests` pins the camelCase names it emits and Ordering's
+`CatalogProductContractTests` pins the names it reads, including that a renamed `Name` binds nothing
+(`DECISIONS.md` → "Consumer-driven contract tests without a pact broker"). The messaging contracts are
+guarded the same way. What remains unguarded is behavioural compatibility — the pairs pin field names
+and casing, not meaning.
 
 ### Infrastructure
 

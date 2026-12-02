@@ -854,6 +854,32 @@ vacuously — the exact failure mode its own non-vacuity assertion exists to cat
 **Consequence accepted.** More duplicated guard scaffolding. It is the price of the guards being
 worth anything, and it is why the guards are excluded from the Phase 1 shared-library extraction.
 
+### Consumer-driven contract tests without a pact broker
+
+**Decision.** Cross-service wire-format drift is guarded by **two independent assertions per
+contract** — the producer pins the field names it emits, the consumer pins the names it reads — not by
+a shared captured fixture and not by PactNet or a pact broker. Coverage: the messaging contracts in
+both directions (Ordering's `StockEventContractTests` ↔ Stock's `OrderPlacedContractTests`), and the
+HTTP product read (Catalog's `ProductResponseContractTests` ↔ Ordering's `CatalogProductContractTests`).
+
+**Why two independent assertions.** The records live in assemblies that must not reference each other,
+so nothing at compile time connects them; a renamed field deserialises into a default rather than an
+error, and the failure is silent. A shared captured payload both sides read would pass no matter how
+the format drifted. Independent assertions mean a rename fails the side that moved, naming the field —
+the property consumer-driven contract testing exists to provide.
+
+**Why not Pact.** `ROADMAP.md` named "consumer-driven contract tests (Pact)", and the honest reading is
+that the *property* was wanted, not the broker. The drift is already solvable with the pattern the
+repository uses for every other structural guard; PactNet plus a pact broker plus provider-state
+verification is infrastructure this MVP has not earned, in the same sense CQRS without read pressure is
+ceremony. The light pattern closes the named residual — a Catalog `Name` rename read as a silent
+default on an order line — without it.
+
+**Trade-off accepted.** The guard pins field names and casing, not behavioural compatibility: there is
+no provider-state verification and no can-i-deploy gate. At three services and a handful of contracts
+that is proportionate. Revisit if a real behavioural drift bites, or if the contract count grows enough
+that hand-maintained pairs stop being cheaper than a broker.
+
 ---
 
 ## Security and configuration

@@ -370,8 +370,11 @@ whole suite with `docker compose stop db`, all 505 green.
   stock twice. The replay loops arrived first deliberately: they recover the two principal stranding
   causes without touching Stock's reserve path
 - Read models / projections — CQRS on the read side only, introduced when a real query needs it
-- Consumer-driven contract tests (Pact), so services can evolve independently — the answer to
-  Ordering's consumer-owned contracts drifting silently
+- ~~Consumer-driven contract tests~~ **done as two-sided independent assertions (2026-12-02)** — the
+  messaging contracts in both directions and the HTTP product read (Catalog `ProductResponseContractTests`
+  ↔ Ordering `CatalogProductContractTests`), so services can evolve independently and a rename fails the
+  side that moved. A Pact broker was deliberately not adopted: the property was wanted, not the machinery
+  (`docs/DECISIONS.md` → "Consumer-driven contract tests without a pact broker")
 - Keyset paging, if any table has grown enough to care
 
 ---

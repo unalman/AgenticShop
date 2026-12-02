@@ -27,9 +27,9 @@ outbound calls, and the one that forced the conventions to be re-derived rather 
 correlation middleware, `IRequestContract`, the logging, tracing and health-response configuration
 and the exception-handler skeleton.
 
-Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **570 pass**
-(Shared 45 unit; Catalog 68 unit + 44 integration; Stock 94 unit + 60 integration; Ordering 166 unit
-+ 93 integration). Database isolation verified 22/22.
+Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **575 pass**
+(Shared 45 unit; Catalog 68 unit + 46 integration; Stock 94 unit + 60 integration; Ordering 166 unit
++ 96 integration). Database isolation verified 22/22.
 
 ## 2. Service boundaries
 
