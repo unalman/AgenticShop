@@ -10,9 +10,12 @@ namespace AgenticShop.Ordering.IntegrationTests;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Run against a real broker with <see cref="StockOutcomeConsumer"/> registered by the fixture rather
-/// than by <c>Program.cs</c>. The orders under test are seeded as <c>Pending</c> straight into the
-/// database, because the endpoint still runs the synchronous path and cannot produce that state — see
+/// Run against a real broker. <see cref="StockOutcomeConsumer"/> is registered by <c>Program.cs</c>; the
+/// fixture repeats the registration, and because <c>AddHostedService&lt;T&gt;</c> uses
+/// <c>TryAddEnumerable</c> that repeat is a no-op rather than a second consumer. The orders under test are
+/// seeded as <c>Pending</c> straight into the database for isolation, not necessity — since the flip the
+/// endpoint writes <c>Pending</c> at acceptance and answers 202, so it can produce that state too. Seeding
+/// just keeps these tests off the placement path: see
 /// <see cref="OrderingMessagingFixture.SeedPendingOrderAsync"/>.
 /// </para>
 /// <para>
@@ -146,6 +149,13 @@ public sealed class StockOutcomeConsumerTests(OrderingMessagingFixture fixture) 
     /// the two get different log severities: a redelivery is ordinary at-least-once behaviour, while
     /// two outcomes for one <c>OrderPlaced</c> means Stock published twice and someone should look.
     /// This test asserts the state, which is the part that must not change either way.
+    /// </para>
+    /// <para>
+    /// The contradiction is now <b>kept on the broker</b> rather than only logged: the consumer nacks it
+    /// with <c>requeue: false</c>, so both outcomes for the order can be compared afterwards instead of
+    /// existing solely in an Error line nobody reads on purpose. Redelivery would not resolve it — the
+    /// order is terminal and will stay so — so the delivery is retained rather than replayed or discarded.
+    /// </para>
     /// </remarks>
     [Fact]
     public async Task AContradictorySecondOutcomeForASettledOrderChangesNothing()
@@ -190,6 +200,17 @@ public sealed class StockOutcomeConsumerTests(OrderingMessagingFixture fixture) 
         inbox.Should().NotContain(message => message.MessageId == contradictoryMessageId,
             "the contradictory message was not applied, so it must not be recorded as applied either — " +
             "that row is what lets a later reader tell a redelivery from a producer bug");
+
+        // Kept rather than discarded: both outcomes for one order now sit on the broker side by side.
+        var deadLettered = await fixture.ConsumeDeadLetterAsync();
+
+        deadLettered.MessageId.Should().Be(contradictoryMessageId.ToString(),
+            "a different message for an already-settled order is a producer bug, and the evidence is now " +
+            "retained on the broker instead of only in a log line — unlike a redelivery, which is acknowledged");
+
+        deadLettered.Body.Should().Contain(order.Id.ToString(),
+            "the surviving body names the order both outcomes answer, which is what makes them comparable " +
+            "when someone investigates which side is wrong");
     }
 
     /// <summary>

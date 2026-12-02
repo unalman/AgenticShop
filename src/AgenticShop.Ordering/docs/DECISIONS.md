@@ -656,10 +656,11 @@ publishes a second, distinct outcome afterwards and waits on that: with `prefetc
 dispatch, if the later delivery was processed then every delivery before it was too. The assertion is
 about a completed state rather than an elapsed duration.
 
-**Accepted residual: a stranded order stays `Pending` forever.** If Stock drops an outcome — which it
-does after losing the `stock_items` concurrency race twice, there being no dead-letter queue —
-Ordering never hears it. Resolving that needs a timeout or a poller, and this repository has no
-scheduling machinery; the reservation-expiry worker is Phase 3. Recorded in
+**Accepted residual: a stranded order stays `Pending` forever.** If Stock never publishes an outcome —
+which it does not when it loses the `stock_items` concurrency race twice and dead-letters the
+`OrderPlaced` (its **D17**) — Ordering never hears it. The message is now kept rather than discarded, but
+nothing replays it, so the order still waits. Resolving that needs a timeout or a poller, and this
+repository has no scheduling machinery; the reservation-expiry worker is Phase 3. Recorded in
 `../../../docs/KNOWN-ISSUES.md`, along with the query that finds such an order.
 
 **Verified.** Full suite **552/552**, Ordering's integration project 94 (87 before this decision). The
@@ -710,6 +711,47 @@ commit:
   meet and no test covers: 202 with `status: Pending`, then `Confirmed` on a poll, `quantity_on_hand`
   10 → 7 with `reserved` back to 0, one inbox row and one drained outbox row on each side, and a
   repeated idempotency key answering 200 with the same order id.
+
+---
+
+## O21 · A dead-letter queue for outcomes, and the routing-key override it needs
+
+**Added 2026-12-02, Phase 2.**
+
+**Decision.** `ordering.stock-outcomes.dlq`, durable and consumer-owned. The work queue carries
+`x-dead-letter-exchange: ""` and `x-dead-letter-routing-key: "ordering.stock-outcomes.dlq"`, and the five
+paths that cannot settle a delivery nack with `requeue: false`. Same shape as Stock's **D17**, which
+landed first as the reference.
+
+**Why this half mattered more.** By the time a `StockCommitted` exists the units have left Stock's
+`quantity_on_hand`. Acknowledging it away left goods shipped against an order that stays `Pending`
+forever, with nothing on either side naming the order. Two of the five paths are about evidence rather
+than processing: an outcome for an order that does not exist means one of the two writers is broken, and a
+*different* message for an already-settled order means Stock published twice. Both used to vanish into a
+log line.
+
+**The split that is easy to get wrong.** Inside `if (order.IsTerminal)` two cases sit adjacent and differ
+only by the inbox lookup: a redelivery whose id is in the inbox is **acknowledged** as recognised work, a
+different id is **dead-lettered** as a producer bug. A nack on the wrong side parks answered work where an
+operator might replay it. `ARedeliveredOutcomeIsAcknowledgedRatherThanDeadLettered` protects that split,
+and its inbox assertions are scoped per message id because the canary writes a row of its own.
+
+**Why the routing-key override is required, not cosmetic.** The default exchange routes by queue name.
+Without the override the dead-lettered message keeps `stock.committed` and is routed to a queue of that
+name, which does not exist — so the broker drops it, restoring the exact loss this queue exists to
+prevent. The cost is that the delivery arrives named after the DLQ; the original key survives in the
+broker's `x-death` header, which `AnOutcomeForAnOrderThatDoesNotExistIsDeadLettered` asserts. Keeping the
+key on the delivery itself would need a declared dead-letter exchange, which is the topology this
+increment deliberately did not build.
+
+**What it does not do.** No replay, no pruning, no retry backoff, no saga. A dead-lettered outcome still
+leaves its order `Pending` until a human republishes the body; a worker is Phase 3, and a TTL or max length
+would discard what the queue exists to keep.
+
+**Verified.** Ordering's integration project 75 → 80. The conservation test publishes five messages — two
+valid settlements, one malformed body, one outcome for a missing order, one canary — and asserts
+`inbox.Count + deadLetters == 5`, with the split exactly 3 and 2. That split is pinnable because the test
+is sequential and deterministic; §6's inequality rule governs races, not a fixed script.
 
 ---
 

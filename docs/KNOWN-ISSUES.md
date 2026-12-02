@@ -199,13 +199,49 @@ is exactly why this was found by reasoning about a test rather than by a failure
 per-row attempt count with a give-up threshold or per-row error isolation; both are small, neither is
 written.
 
-**No dead-letter queue, so a poison delivery is dropped.** *Medium · Phase 2b/3.* A message that
-cannot be parsed, or that fails in a way redelivery cannot fix, is logged at `Error` **with its full
-body** and then acknowledged. That is a deliberate choice between three bad options: nacking without a
-DLQ discards it anyway and leaves nothing to inspect, requeueing loops forever filling the log, and a
-DLQ is deferred by `AGENTS.md` §8. The body in the log is the only copy that survives. `AGENTS.md`
-defers dead-letter queues on the grounds that each "needs a consumer to be for" — there is now a
-consumer, so the deferral's reasoning has expired even though the item has not been picked up.
+**A poison delivery is dead-lettered, not dropped.** *Resolved 2026-12-02 · Phase 2.* Both consumers now
+nack with `requeue: false` on every path that cannot process a delivery, so the body lands in a
+dead-letter queue intact instead of being acknowledged away: `stock.order-placed.dlq` (Stock **D17**,
+three paths) and `ordering.stock-outcomes.dlq` (Ordering **O21**, five). Ordering's half was the worse
+one — a discarded `StockCommitted` means the units have already left `quantity_on_hand` while the order
+stays `Pending`, goods shipped against an order never confirmed. Two of its five paths are about evidence
+rather than processing: an outcome for an order that does not exist, and a *different* message for an
+already-settled one. Both used to hide which writer was broken.
+
+Each work queue reaches its dead-letter queue through the **default exchange**
+(`x-dead-letter-exchange: ""` with the queue name as the dead-letter routing key), so no dead-letter
+exchange is declared or bound. **The routing-key override is required, not cosmetic:** the default
+exchange routes by queue name, so leaving the original key would route the dead-lettered message to a
+queue called `stock.committed` or `order.placed`, which does not exist, and the broker would drop it. The
+original key survives in the broker's `x-death` header, which is what keeps a dead-lettered outcome
+classifiable as a commit or a rejection; a test asserts it rather than assuming it.
+
+**Queue arguments are immutable, so this needed a migration.** An existing queue declared without them
+answers a redeclaration as `PRECONDITION_FAILED` and closes the channel, so the consumer crash-loops
+against any broker whose volume predates the change — while the whole suite stays green, because
+Testcontainers starts a fresh broker per collection. Both local queues held 0 messages and were deleted
+with `rabbitmqctl delete_queue`; the arguments were then verified against the real broker, not only the
+tests.
+
+The original deferral's reasoning is kept because it explains the delay: nacking without a DLQ discards
+the message anyway, requeueing loops forever filling the log, and `AGENTS.md` §8 deferred dead-letter
+queues on the grounds that each "needs a consumer to be for". There are consumers now, so that reasoning
+expired before the item was picked up.
+
+**Nothing replays the dead-letter queue, and nothing prunes it.** *Medium · Phase 3.* A dead-lettered
+delivery is preserved and inspectable, which is the whole gain — but it is not self-healing. The order
+it answers stays `Pending` until a human republishes the body, and there is no worker to do it. Nor is
+there retention: the queue grows without bound, exactly as `outbox_messages` does. A TTL or a max length
+would discard the deliveries this exists to keep, so both are deliberately absent rather than
+overlooked.
+
+**The double-loss and generic-fault dead-letter paths are not deterministically tested.** *Low.* Of
+Stock's three paths only the malformed one is reached directly, and of Ordering's five only three
+(malformed, missing order, contradiction). Provoking two consecutive `xmin` losses needs a seam in the
+consumer, and the conservation assertions exercise those paths only in runs where a message actually
+loses twice — in a run where none does, the dead-letter term is zero and the sum proves nothing vanished
+rather than that the path ran. The same shape as the D15 residual: a rule whose guard cannot be aimed at
+it reliably.
 
 **Consumer spans are correlated but not exported.** *Low.* `OrderPlacedConsumer` creates an `Activity`
 directly rather than through an `ActivitySource`, because `StartActivity` returns null when nothing is

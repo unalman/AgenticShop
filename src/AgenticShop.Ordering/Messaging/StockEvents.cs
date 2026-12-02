@@ -90,6 +90,23 @@ public static class StockEventTopology
     public const string OutcomeQueue = "ordering.stock-outcomes";
 
     /// <summary>
+    /// Where an outcome this consumer cannot settle ends up. Consumer-owned and durable, like the work
+    /// queue, and named after it. Same shape as Stock's <c>stock.order-placed.dlq</c> (its D17).
+    /// </summary>
+    /// <remarks>
+    /// Reached through the <b>default exchange</b> (<c>x-dead-letter-exchange: ""</c>) with this name as
+    /// the dead-letter routing key, so no dead-letter exchange is declared or bound. Queue arguments are
+    /// immutable once declared, so an existing queue has to be deleted before these take effect.
+    /// <para>
+    /// This half matters more than Stock's: by the time a <c>StockCommitted</c> exists the units have
+    /// already left <c>quantity_on_hand</c>, so discarding it leaves goods shipped against an order that
+    /// stays <c>Pending</c> forever. Nothing consumes or prunes this queue — a replay is a worker, which
+    /// is Phase 3, and a TTL would discard what it exists to keep.
+    /// </para>
+    /// </remarks>
+    public const string OutcomeDeadLetterQueue = "ordering.stock-outcomes.dlq";
+
+    /// <summary>
     /// One unacked delivery at a time. Serial dispatch comes from the client's dispatch concurrency
     /// rather than from this, but both are pinned because the consumer updates a row and a redelivery
     /// racing the original is exactly what the <c>xmin</c> token would have to catch.

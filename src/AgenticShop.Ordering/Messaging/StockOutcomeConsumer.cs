@@ -111,10 +111,11 @@ public sealed class StockOutcomeConsumer(
 
         // Routing decides the payload type, so a message on an unbound key cannot reach here — and if
         // one somehow does, treating it as malformed is right, because there is nothing to settle it
-        // with.
+        // with. Dead-lettered rather than acknowledged: the body survives to be inspected, and an
+        // outcome Stock already acted on must not vanish just because this side could not read it.
         if (!TryReadOutcome(args.RoutingKey, body, out var messageId, out var orderId, out var reserved))
         {
-            await AckAsync(channel, args.DeliveryTag, stoppingToken);
+            await NackAsync(channel, args.DeliveryTag, requeue: false, stoppingToken);
             return;
         }
 
@@ -127,16 +128,18 @@ public sealed class StockOutcomeConsumer(
         catch (DbUpdateConcurrencyException)
         {
             // Two deliveries racing on one order row. Bounded by the broker's own redelivered flag,
-            // because a nack that requeues forever is a spin loop.
+            // because a nack that requeues forever is a spin loop. The second loss dead-letters rather
+            // than vanishing: the order stays Pending, but the outcome that would settle it is kept.
             if (args.Redelivered)
             {
                 logger.LogError(
-                    "Outcome {MessageId} for order {OrderId} lost the concurrency race twice; dropping it. Body: {Body}",
+                    "Outcome {MessageId} for order {OrderId} lost the concurrency race twice; dead-lettering it to {DeadLetterQueue}. Body: {Body}",
                     messageId,
                     orderId,
+                    StockEventTopology.OutcomeDeadLetterQueue,
                     body);
 
-                await AckAsync(channel, args.DeliveryTag, stoppingToken);
+                await NackAsync(channel, args.DeliveryTag, requeue: false, stoppingToken);
             }
             else
             {
@@ -152,12 +155,13 @@ public sealed class StockOutcomeConsumer(
         {
             logger.LogError(
                 exception,
-                "Outcome {MessageId} for order {OrderId} failed in a way redelivery cannot fix; dropping it. Body: {Body}",
+                "Outcome {MessageId} for order {OrderId} failed in a way redelivery cannot fix; dead-lettering it to {DeadLetterQueue}. Body: {Body}",
                 messageId,
                 orderId,
+                StockEventTopology.OutcomeDeadLetterQueue,
                 body);
 
-            await AckAsync(channel, args.DeliveryTag, stoppingToken);
+            await NackAsync(channel, args.DeliveryTag, requeue: false, stoppingToken);
         }
     }
 
@@ -183,12 +187,13 @@ public sealed class StockOutcomeConsumer(
             // for an order that does not exist means one of the two writers is broken. Nothing here
             // can repair it, and redelivery cannot make the row appear.
             logger.LogError(
-                "Outcome {MessageId} arrived for order {OrderId}, which does not exist; dropping it. Body: {Body}",
+                "Outcome {MessageId} arrived for order {OrderId}, which does not exist; dead-lettering it to {DeadLetterQueue}. Body: {Body}",
                 messageId,
                 orderId,
+                StockEventTopology.OutcomeDeadLetterQueue,
                 body);
 
-            await AckAsync(channel, args.DeliveryTag, stoppingToken);
+            await NackAsync(channel, args.DeliveryTag, requeue: false, stoppingToken);
             return;
         }
 
@@ -206,21 +211,30 @@ public sealed class StockOutcomeConsumer(
                     "Outcome {MessageId} for order {OrderId} was already applied; acknowledging the redelivery",
                     messageId,
                     orderId);
+
+                // Recognised work: the inbox row is this message's own, so acknowledging is correct.
+                // Dead-lettering it would park an answered message where an operator might replay it.
+                await AckAsync(channel, args.DeliveryTag, stoppingToken);
             }
             else
             {
                 logger.LogError(
                     "Outcome {MessageId} ({RoutingKey}) arrived for order {OrderId}, which is already " +
                     "{Status} and was not settled by this message. Two outcomes for one order is a " +
-                    "producer bug; dropping it. Body: {Body}",
+                    "producer bug; dead-lettering it to {DeadLetterQueue}. Body: {Body}",
                     messageId,
                     routingKey,
                     orderId,
                     order.Status,
+                    StockEventTopology.OutcomeDeadLetterQueue,
                     body);
+
+                // A different message for an already-settled order is a contradiction, not a redelivery.
+                // Kept rather than discarded so the two outcomes can be compared: whichever side is
+                // wrong, the evidence is on the broker instead of only in a log line.
+                await NackAsync(channel, args.DeliveryTag, requeue: false, stoppingToken);
             }
 
-            await AckAsync(channel, args.DeliveryTag, stoppingToken);
             return;
         }
 
@@ -290,7 +304,7 @@ public sealed class StockOutcomeConsumer(
         if (!isReserved && !isRejected)
         {
             logger.LogError(
-                "Delivery arrived on unrecognised routing key '{RoutingKey}'; dropping it. Body: {Body}",
+                "Delivery arrived on unrecognised routing key '{RoutingKey}'; dead-lettering it. Body: {Body}",
                 routingKey,
                 body);
 
@@ -382,7 +396,7 @@ public sealed class StockOutcomeConsumer(
         // Deterministic: redelivery cannot make a malformed message parseable, and there is no
         // dead-letter queue to put it in. The body in this log line is the only copy that survives.
         logger.LogError(
-            "Outcome on {RoutingKey} (message {MessageId}) {Because}; dropping it. Body: {Body}",
+            "Outcome on {RoutingKey} (message {MessageId}) {Because}; dead-lettering it. Body: {Body}",
             routingKey,
             messageId?.ToString() ?? "<none>",
             because,
@@ -429,12 +443,29 @@ public sealed class StockOutcomeConsumer(
                     noWait: false,
                     cancellationToken: stoppingToken);
 
+                // Declared before the work queue, so the first dead-lettering has somewhere to land.
+                await channel.QueueDeclareAsync(
+                    queue: StockEventTopology.OutcomeDeadLetterQueue,
+                    durable: true,
+                    exclusive: false,
+                    autoDelete: false,
+                    arguments: null,
+                    noWait: false,
+                    cancellationToken: stoppingToken);
+
+                // The default exchange rather than a declared dead-letter exchange: it always exists and
+                // routes by queue name, so one extra queue is the whole topology. These arguments are
+                // immutable once the queue exists — changing them needs it deleted, not redeclared.
                 await channel.QueueDeclareAsync(
                     queue: StockEventTopology.OutcomeQueue,
                     durable: true,
                     exclusive: false,
                     autoDelete: false,
-                    arguments: null,
+                    arguments: new Dictionary<string, object?>
+                    {
+                        ["x-dead-letter-exchange"] = "",
+                        ["x-dead-letter-routing-key"] = StockEventTopology.OutcomeDeadLetterQueue
+                    },
                     noWait: false,
                     cancellationToken: stoppingToken);
 

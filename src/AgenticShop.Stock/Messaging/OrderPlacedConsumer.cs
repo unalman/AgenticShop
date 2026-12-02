@@ -121,13 +121,12 @@ public sealed class OrderPlacedConsumer(
     {
         var body = Encoding.UTF8.GetString(args.Body.ToArray());
 
-        // A malformed delivery is deterministic: redelivering it cannot make it parse. Without a
-        // dead-letter queue there is nowhere to put it, so it is logged at Error with the body — the
-        // only copy that will exist — and acknowledged. See docs/KNOWN-ISSUES.md: nacking without a
-        // DLQ discards it anyway, and requeuing loops forever filling the log.
+        // A malformed delivery is deterministic: redelivering it cannot make it parse, so it is
+        // dead-lettered rather than requeued. The body survives in the dead-letter queue, which is what
+        // makes it inspectable and replayable — the Error line is the alert, not the only copy.
         if (!TryReadMessage(args, body, out var messageId, out var traceParent, out var payload))
         {
-            await AckAsync(channel, args.DeliveryTag, stoppingToken);
+            await NackAsync(channel, args.DeliveryTag, requeue: false, stoppingToken);
             return;
         }
 
@@ -152,15 +151,17 @@ public sealed class OrderPlacedConsumer(
             // An xmin conflict on stock_items: another writer moved the counter underneath this
             // decision. Transient, so it is worth one more attempt — but bounded, because a nack that
             // requeues forever is a spin loop. Redelivered is the broker's own flag, so the second
-            // failure is the last one.
+            // failure dead-letters rather than vanishing. The order stays Pending, but the message is
+            // kept and can be replayed; nothing here resolves it, which is Phase 3's worker.
             if (args.Redelivered)
             {
                 logger.LogError(
-                    "OrderPlaced {MessageId} lost the stock_items concurrency race twice; dropping it. Body: {Body}",
+                    "OrderPlaced {MessageId} lost the stock_items concurrency race twice; dead-lettering it to {DeadLetterQueue}. Body: {Body}",
                     messageId,
+                    StockEventTopology.OrderPlacedDeadLetterQueue,
                     body);
 
-                await AckAsync(channel, args.DeliveryTag, stoppingToken);
+                await NackAsync(channel, args.DeliveryTag, requeue: false, stoppingToken);
             }
             else
             {
@@ -174,11 +175,12 @@ public sealed class OrderPlacedConsumer(
         {
             logger.LogError(
                 exception,
-                "OrderPlaced {MessageId} failed in a way redelivery cannot fix; dropping it. Body: {Body}",
+                "OrderPlaced {MessageId} failed in a way redelivery cannot fix; dead-lettering it to {DeadLetterQueue}. Body: {Body}",
                 messageId,
+                StockEventTopology.OrderPlacedDeadLetterQueue,
                 body);
 
-            await AckAsync(channel, args.DeliveryTag, stoppingToken);
+            await NackAsync(channel, args.DeliveryTag, requeue: false, stoppingToken);
         }
     }
 
@@ -426,12 +428,30 @@ public sealed class OrderPlacedConsumer(
                     noWait: false,
                     cancellationToken: stoppingToken);
 
+                // Declared before the work queue, so the first dead-lettering has somewhere to land.
+                await channel.QueueDeclareAsync(
+                    queue: StockEventTopology.OrderPlacedDeadLetterQueue,
+                    durable: true,
+                    exclusive: false,
+                    autoDelete: false,
+                    arguments: null,
+                    noWait: false,
+                    cancellationToken: stoppingToken);
+
+                // The default exchange rather than a declared dead-letter exchange: it always exists and
+                // routes by queue name, so one extra queue is the whole topology. The routing key must
+                // equal the dead-letter queue's name exactly. These arguments are immutable once the
+                // queue exists — changing them needs the queue deleted, not a redeclaration.
                 await channel.QueueDeclareAsync(
                     queue: StockEventTopology.OrderPlacedQueue,
                     durable: true,
                     exclusive: false,
                     autoDelete: false,
-                    arguments: null,
+                    arguments: new Dictionary<string, object?>
+                    {
+                        ["x-dead-letter-exchange"] = "",
+                        ["x-dead-letter-routing-key"] = StockEventTopology.OrderPlacedDeadLetterQueue
+                    },
                     noWait: false,
                     cancellationToken: stoppingToken);
 
@@ -488,7 +508,7 @@ public sealed class OrderPlacedConsumer(
         if (propertyMessageId is null || !Guid.TryParse(propertyMessageId, out messageId))
         {
             logger.LogError(
-                "Delivery arrived with no parseable AMQP messageId, so it cannot be deduplicated; dropping it. Body: {Body}",
+                "Delivery arrived with no parseable AMQP messageId, so it cannot be deduplicated; dead-lettering it. Body: {Body}",
                 body);
 
             return false;
@@ -501,7 +521,7 @@ public sealed class OrderPlacedConsumer(
             if (deserialized is null || deserialized.Lines is null || deserialized.Lines.Count == 0)
             {
                 logger.LogError(
-                    "OrderPlaced {MessageId} deserialised to nothing usable; dropping it. Body: {Body}",
+                    "OrderPlaced {MessageId} deserialised to nothing usable; dead-lettering it. Body: {Body}",
                     messageId,
                     body);
 
@@ -515,7 +535,7 @@ public sealed class OrderPlacedConsumer(
         catch (JsonException exception)
         {
             logger.LogError(
-                "OrderPlaced {MessageId} is not valid JSON, so redelivery cannot help; dropping it. {Message} Body: {Body}",
+                "OrderPlaced {MessageId} is not valid JSON, so redelivery cannot help; dead-lettering it. {Message} Body: {Body}",
                 messageId,
                 exception.Message,
                 body);

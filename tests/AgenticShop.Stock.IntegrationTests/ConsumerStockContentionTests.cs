@@ -20,13 +20,15 @@ namespace AgenticShop.Stock.IntegrationTests;
 /// remaining cross-writer race on the counter is consumer-versus-PUT, and that is what this covers.
 /// </para>
 /// <para>
-/// The assertions are inequalities and equalities that must hold under <i>any</i> interleaving, never
-/// exact counts (§6). A message that loses the <c>xmin</c> race is requeued once and, if it loses again,
-/// dropped without an inbox row — so how many orders commit depends on the scheduler, and asserting a
-/// number would test the scheduler rather than the design. What must hold every time: no request 5xxs,
-/// the host keeps consuming, <c>reserved</c> never leaks (reserve-and-confirm is one transaction, so a
-/// committed order leaves it where it started and a rolled-back one leaves nothing), the counter agrees
-/// with the reservation rows, and stock is never oversold.
+/// The outcome assertions are inequalities and equalities that must hold under <i>any</i> interleaving,
+/// never exact counts (§6). A message that loses the <c>xmin</c> race is requeued once and, if it loses
+/// again, is <b>dead-lettered</b> — it gets an entry in <c>stock.order-placed.dlq</c> and no inbox row, so
+/// its body survives to be inspected and replayed rather than vanishing. How many orders commit therefore
+/// still depends on the scheduler, and asserting a number of them would test the scheduler rather than the
+/// design. What must hold every time: no request 5xxs, the host keeps consuming, <c>reserved</c> never
+/// leaks (reserve-and-confirm is one transaction, so a committed order leaves it where it started and a
+/// rolled-back one leaves nothing), the counter agrees with the reservation rows, stock is never oversold,
+/// and no message is lost — which is the conservation law asserted at the end.
 /// </para>
 /// </remarks>
 [Collection("Stock Messaging")]
@@ -38,9 +40,10 @@ public sealed class ConsumerStockContentionTests(StockMessagingFixture fixture) 
 
     /// <summary>
     /// Generous, and PUT keeps restoring it, so no burst message is ever refused for insufficient stock.
-    /// That keeps the outcome binary — a message either commits (a <c>Confirmed</c> row) or is dropped on
-    /// a lost race (no row) — which is what makes the counter-versus-rows equality below a real guard
-    /// rather than one blurred by legitimate rejections.
+    /// That keeps the outcome binary — a message either commits (a <c>Confirmed</c> row) or loses the race
+    /// twice and is dead-lettered (a DLQ entry, no row) — which is what makes both the counter-versus-rows
+    /// equality below and the conservation sum at the end real guards rather than ones blurred by
+    /// legitimate rejections.
     /// </summary>
     private const int SeedQuantity = 1000;
 
@@ -145,6 +148,27 @@ public sealed class ConsumerStockContentionTests(StockMessagingFixture fixture) 
 
         inbox.Should().ContainSingle(m => m.MessageId == canaryId,
             "the canary is processed exactly once");
+
+        // The conservation law: every published message has exactly one terminal disposition. Processed —
+        // committed or refused, either way an inbox row — or unprocessable, which is now a dead-letter entry
+        // instead of the silent discard an ack used to be. MessageCount burst messages plus the canary were
+        // published, so this sum is fixed even though how it splits is not.
+        //
+        // This is deliberately an exact number, and §6's "parallel assertions are inequalities, never exact
+        // counts" does not forbid it. That rule bars asserting an exact count of *outcomes* — how many orders
+        // committed is the scheduler's business, and pinning it tests the scheduler. What is pinned here is
+        // that nothing vanished: a message that loses the race once is requeued and may then succeed, which
+        // contributes one inbox row and no DLQ entry, so the SUM holds under every interleaving while its two
+        // terms do not. It is also the only assertion in this file that fails if the nack reverts to an ack
+        // *and* a message loses the race twice in that run — the DLQ entry is the surviving copy, so a
+        // regression to ack restores the silent loss this exists to prevent. When nothing loses twice the
+        // dead-letter term is zero and this passes without exercising that path, which is a real limit and
+        // is recorded in OrderPlacedDeadLetterTests' remarks. Do not weaken it into an inequality.
+        var deadLetters = await fixture.DeadLetterCountAsync();
+
+        (inbox.Count + (int)deadLetters).Should().Be(MessageCount + 1,
+            "every message ends either as an inbox row or as a dead-letter entry, never as neither — the " +
+            "count is conserved under any interleaving even though the split between the two is not");
     }
 
     /// <summary>

@@ -114,6 +114,24 @@ public static class StockEventTopology
     public const string OrderPlacedQueue = "stock.order-placed";
 
     /// <summary>
+    /// Where a delivery this consumer cannot process ends up. Consumer-owned and durable, like the work
+    /// queue, and named after it.
+    /// </summary>
+    /// <remarks>
+    /// Reached through the <b>default exchange</b> (<c>x-dead-letter-exchange: ""</c>) with this name as
+    /// the dead-letter routing key, so no dead-letter exchange has to be declared or bound. The work
+    /// queue's arguments are immutable once declared, which is why the choice is recorded here rather
+    /// than left to whoever edits the consumer next.
+    /// <para>
+    /// Nothing consumes it and nothing prunes it. That is deliberate: a TTL or a max length would
+    /// discard the very deliveries this exists to keep, and an automatic replay is a worker, which is
+    /// Phase 3. The retention cost is the same one the outbox already carries, and is recorded in
+    /// <c>docs/KNOWN-ISSUES.md</c>.
+    /// </para>
+    /// </remarks>
+    public const string OrderPlacedDeadLetterQueue = "stock.order-placed.dlq";
+
+    /// <summary>
     /// One unacked delivery at a time.
     /// </summary>
     /// <remarks>

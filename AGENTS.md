@@ -27,9 +27,9 @@ outbound calls, and the one that forced the conventions to be re-derived rather 
 correlation middleware, `IRequestContract`, the logging, tracing and health-response configuration
 and the exception-handler skeleton.
 
-Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **494 pass**
-(Shared 45 unit; Catalog 68 unit + 44 integration; Stock 82 unit + 44 integration; Ordering 136 unit
-+ 75 integration). Database isolation verified 22/22.
+Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **503 pass**
+(Shared 45 unit; Catalog 68 unit + 44 integration; Stock 82 unit + 48 integration; Ordering 136 unit
++ 80 integration). Database isolation verified 22/22.
 
 ## 2. Service boundaries
 
@@ -245,10 +245,12 @@ profile").
 `StockOutcomeConsumer`, each registered in its own service's `Program.cs` (Stock **D16**, Ordering
 **O20**). The synchronous reserve and confirm are gone from Ordering's placement, `POST /orders`
 answers **202** with a `Pending` order that the outcome consumer settles, and `mandatory` is `true` on
-both publishers now that queues are bound. The saga, dead-letter queues and consumer retry stay
-deferred — though the DLQ deferral's own reasoning, "each needs a consumer to be for", expired when the
-consumers arrived, and what not having one costs is recorded in `docs/KNOWN-ISSUES.md`. Nothing else
-on the list above has been unblocked.
+both publishers now that queues are bound. **Dead-letter queues** are built in both services (Stock
+**D17**, Ordering **O21**): every path that cannot process a delivery nacks with `requeue: false` into
+`stock.order-placed.dlq` / `ordering.stock-outcomes.dlq`, reached through the default exchange. The
+routing-key override is **required**, not cosmetic — the default exchange routes by queue name, so
+without it the dead-lettered message is dropped, and the original key survives only in `x-death`. The
+saga and consumer retry stay deferred. Nothing else on the list above has been unblocked.
 
 Three of those carry a rule that is easy to get wrong, and only one of them is fully test-guarded.
 **A health check that calls another service must carry the `ready` tag**, or it lands on `/health` and

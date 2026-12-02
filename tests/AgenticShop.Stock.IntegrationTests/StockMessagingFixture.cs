@@ -21,11 +21,13 @@ namespace AgenticShop.Stock.IntegrationTests;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>This fixture registers two hosted services that <c>Program.cs</c> does not.</b> That is the whole
-/// point of the increment: the consumer is proven against a real broker while the synchronous reserve
-/// path stays the only one live in production, so nothing can double-hold. Registering them here rather
-/// than in <c>Program.cs</c> means the code under test is the code that will ship, and the only
-/// difference is who asked for it.
+/// <b>The two hosted services are registered here as well as in <c>Program.cs</c>, and the second
+/// registration is a no-op.</b> This fixture was written when <c>Program.cs</c> registered neither, so
+/// the consumer could be proven against a real broker while the synchronous reserve path stayed the
+/// only one live in production. The flip registered both and deleted that path.
+/// <c>AddHostedService&lt;T&gt;</c> uses <c>TryAddEnumerable</c>, so repeating it does not start a second
+/// consumer — which matters here, because two consumers on one queue would race each other on
+/// <c>stock_items</c> and break the serial-dispatch property the contention test relies on.
 /// </para>
 /// <para>
 /// A separate fixture from <see cref="StockApiFixture"/> rather than extra containers on it, for the
@@ -121,12 +123,27 @@ public sealed class StockMessagingFixture : IAsyncLifetime
                 arguments: null);
         }
 
+        // The dead-letter queue, and the work queue's dead-letter arguments, are written out literally
+        // here rather than shared with the consumer. That duplication is the guard described above: if
+        // the consumer's arguments drift, this redeclaration answers PRECONDITION_FAILED and the suite
+        // fails instead of quietly dead-lettering nowhere.
+        await channel.QueueDeclareAsync(
+            queue: StockEventTopology.OrderPlacedDeadLetterQueue,
+            durable: true,
+            exclusive: false,
+            autoDelete: false,
+            arguments: null);
+
         await channel.QueueDeclareAsync(
             queue: StockEventTopology.OrderPlacedQueue,
             durable: true,
             exclusive: false,
             autoDelete: false,
-            arguments: null);
+            arguments: new Dictionary<string, object?>
+            {
+                ["x-dead-letter-exchange"] = "",
+                ["x-dead-letter-routing-key"] = StockEventTopology.OrderPlacedDeadLetterQueue
+            });
 
         await channel.QueueBindAsync(
             queue: StockEventTopology.OrderPlacedQueue,
@@ -149,11 +166,13 @@ public sealed class StockMessagingFixture : IAsyncLifetime
     });
 
     /// <summary>
-    /// Empties every table the host writes, and the two queues.
+    /// Empties every table the host writes, and the three queues.
     /// </summary>
     /// <remarks>
     /// The queues matter as much as the tables: a leftover outcome event would be consumed by the next
-    /// test and read as its own, which looks like a duplicated message rather than a missed cleanup.
+    /// test and read as its own, which looks like a duplicated message rather than a missed cleanup. The
+    /// dead-letter queue is purged for the same reason — a leftover poison delivery would be counted by
+    /// the next test's conservation assertion.
     /// </remarks>
     public async Task ResetAsync()
     {
@@ -172,6 +191,7 @@ public sealed class StockMessagingFixture : IAsyncLifetime
         {
             await channel.QueuePurgeAsync(StockEventTopology.OrderPlacedQueue);
             await channel.QueuePurgeAsync(OutcomeQueueName);
+            await channel.QueuePurgeAsync(StockEventTopology.OrderPlacedDeadLetterQueue);
         });
     }
 
@@ -221,6 +241,101 @@ public sealed class StockMessagingFixture : IAsyncLifetime
                 basicProperties: properties,
                 body: Encoding.UTF8.GetBytes(body));
         });
+    }
+
+    /// <summary>
+    /// Publishes an arbitrary body to the work queue, with an optional AMQP <c>messageId</c>.
+    /// </summary>
+    /// <remarks>
+    /// The escape hatch the typed publisher deliberately is not: a malformed delivery cannot be built
+    /// from <see cref="OrderPlaced"/>, and passing <c>null</c> for the message id reproduces the one
+    /// failure the consumer cannot deduplicate. Everything else about the delivery matches the real
+    /// producer, so the only difference is the defect under test.
+    /// </remarks>
+    public async Task PublishRawOrderPlacedAsync(string body, string? messageId)
+    {
+        await WithChannelAsync(async channel =>
+        {
+            var properties = new BasicProperties
+            {
+                MessageId = messageId,
+                ContentType = "application/json",
+                DeliveryMode = DeliveryModes.Persistent
+            };
+
+            await channel.BasicPublishAsync(
+                exchange: StockEventTopology.OrdersExchange,
+                routingKey: StockEventTopology.OrderPlacedRoutingKey,
+                mandatory: true,
+                basicProperties: properties,
+                body: Encoding.UTF8.GetBytes(body));
+        });
+    }
+
+    /// <summary>
+    /// Waits for one dead-lettered delivery and returns its body and AMQP message id.
+    /// </summary>
+    /// <remarks>
+    /// A timeout here is a failure, not an absence: the caller has published something it expects to be
+    /// dead-lettered, so "nothing arrived" means the delivery was discarded or is still being processed.
+    /// Use <see cref="DeadLetterCountAsync"/> to assert that nothing was dead-lettered.
+    /// </remarks>
+    public async Task<(string Body, string? MessageId)> ConsumeDeadLetterAsync()
+    {
+        var delivered = new TaskCompletionSource<(string, string?)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await WithChannelAsync(async channel =>
+        {
+            var consumer = new AsyncEventingBasicConsumer(channel);
+
+            consumer.ReceivedAsync += (_, args) =>
+            {
+                // The body memory belongs to the library and is only valid inside the callback.
+                delivered.TrySetResult((
+                    Encoding.UTF8.GetString(args.Body.ToArray()),
+                    args.BasicProperties.MessageId));
+
+                return Task.CompletedTask;
+            };
+
+            await channel.BasicConsumeAsync(
+                queue: StockEventTopology.OrderPlacedDeadLetterQueue,
+                autoAck: true,
+                consumer: consumer);
+
+            using var cts = new CancellationTokenSource(BrokerTimeout);
+            await using var registration = cts.Token.Register(() => delivered.TrySetCanceled(cts.Token));
+
+            await delivered.Task.WaitAsync(cts.Token);
+        });
+
+        return await delivered.Task;
+    }
+
+    /// <summary>
+    /// How many deliveries are sitting in the dead-letter queue, without consuming any.
+    /// </summary>
+    /// <remarks>
+    /// Non-destructive so a conservation assertion can count what is there and a later assertion can
+    /// still read the bodies. The dead-letter queue has no consumer of its own, so the count is stable
+    /// once the work queue has drained.
+    /// <para>
+    /// A passive declare is also an existence check: if the consumer never declared the dead-letter
+    /// queue this throws instead of returning zero, so a test cannot pass vacuously on a missing queue.
+    /// </para>
+    /// </remarks>
+    public async Task<uint> DeadLetterCountAsync()
+    {
+        uint count = 0;
+
+        await WithChannelAsync(async channel =>
+        {
+            var declared = await channel.QueueDeclarePassiveAsync(StockEventTopology.OrderPlacedDeadLetterQueue);
+            count = declared.MessageCount;
+        });
+
+        return count;
     }
 
     /// <summary>

@@ -309,6 +309,43 @@ Two consequences worth carrying forward from the wiring:
   from two background loops every five seconds. An *unreachable* broker does not fail startup, and
   should not: unacknowledged deliveries are redelivered and unpublished rows wait.
 
+## D17 · A dead-letter queue, reached through the default exchange
+
+**Added 2026-12-02, Phase 2.**
+
+**Decision.** `stock.order-placed.dlq`, durable and consumer-owned like the work queue. The work queue
+carries `x-dead-letter-exchange: ""` and `x-dead-letter-routing-key: "stock.order-placed.dlq"`, and the
+three paths that cannot process a delivery nack with `requeue: false` instead of acknowledging it.
+
+**Why now, when §8 deferred it.** The deferral's stated reason was that a dead-letter queue "needs a
+consumer to be for". Both consumers arrived with the flip, so the reason expired. What made it urgent
+rather than merely permitted is that the flip also made every order depend on an outcome event: a
+dropped `OrderPlaced` leaves an order `Pending` with nothing to resolve it, and the only copy of the
+message was an Error log line.
+
+**Why the default exchange rather than a declared one.** It always exists and routes by queue name, so
+the whole topology is one extra queue — no exchange, no binding. The requirement is that nothing is
+silently discarded, not that failures form a routable bus, and a future replay worker consumes the queue
+directly rather than subscribing to an exchange. The trade is recorded because **queue arguments are
+immutable**: moving to a declared dead-letter exchange later needs the queue deleted, not edited.
+
+**Why those three paths and not the others.** A successful reserve, a rejection and a duplicate delivery
+are all *processed*: each has an inbox row and, for the first two, an outcome event. Dead-lettering any
+of them would park answered work where an operator might replay it, and replaying a committed order
+takes the stock twice. `OrderPlacedDeadLetterTests` pairs each positive case with a negative one for
+exactly this reason.
+
+**What it does not do.** No replay, no pruning, no retry backoff. The order still stays `Pending` until a
+human republishes the body; a worker is Phase 3, and a TTL or max length would discard the deliveries
+this exists to keep. Those residuals are in `../../../docs/KNOWN-ISSUES.md`, along with the fact that the
+double-loss path is not deterministically tested.
+
+**The migration this forces.** An existing `stock.order-placed` queue was declared without these
+arguments, and AMQP answers a redeclaration with different arguments as `PRECONDITION_FAILED` and closes
+the channel — so the consumer crash-loops against a broker whose volume predates this change. The queue
+has to be deleted (`rabbitmqctl delete_queue`), which discards whatever is queued in it. Testcontainers
+starts a fresh broker per collection, so the suite is unaffected.
+
 ## Not in the approval list, decided during implementation
 
 - **Domain exceptions carry typed properties**, and the handler builds client text from them rather

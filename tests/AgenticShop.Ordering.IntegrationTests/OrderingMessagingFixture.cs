@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
 using Testcontainers.PostgreSql;
 
 // The package id is Testcontainers.RabbitMQ but the assembly and its namespace are
@@ -40,6 +41,8 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
 {
     /// <summary>Its own database name, so a leaked connection cannot quietly reach the API suite's.</summary>
     public const string TestDatabaseName = "agenticshop_ordering_messaging_tests";
+
+    private static readonly TimeSpan BrokerTimeout = TimeSpan.FromSeconds(30);
 
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder(TestPostgreSql.Image)
         .WithDatabase(TestDatabaseName)
@@ -75,10 +78,11 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
                 services.RemoveAll<ICatalogClient>();
                 services.AddSingleton<ICatalogClient>(Catalog);
 
-                // The one hosted service Program.cs deliberately does not register yet. Everything
-                // else the host runs — including the outbox publisher — comes from Program.cs, so
-                // the consumer under test is wired exactly as it will be in production and only the
-                // decision to start it is the test's.
+                // Program.cs registers this consumer too, and AddHostedService<T> uses TryAddEnumerable,
+                // so repeating it here is a no-op rather than a second consumer. It was load-bearing
+                // when this fixture was written, because Program.cs registered neither half then; the
+                // flip registered both. Two consumers on one queue would race each other on the order
+                // row and break the serial-dispatch property these tests rely on.
                 services.AddHostedService<StockOutcomeConsumer>();
             },
             brokerUrl: BrokerUrl);
@@ -113,12 +117,27 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
             autoDelete: false,
             arguments: null);
 
+        // The dead-letter queue and the work queue's dead-letter arguments are written out literally here
+        // rather than shared with the consumer. That duplication is the guard described above: if the
+        // consumer's arguments drift, this redeclaration answers PRECONDITION_FAILED and the suite fails
+        // instead of quietly dead-lettering nowhere.
+        await channel.QueueDeclareAsync(
+            queue: StockEventTopology.OutcomeDeadLetterQueue,
+            durable: true,
+            exclusive: false,
+            autoDelete: false,
+            arguments: null);
+
         await channel.QueueDeclareAsync(
             queue: StockEventTopology.OutcomeQueue,
             durable: true,
             exclusive: false,
             autoDelete: false,
-            arguments: null);
+            arguments: new Dictionary<string, object?>
+            {
+                ["x-dead-letter-exchange"] = "",
+                ["x-dead-letter-routing-key"] = StockEventTopology.OutcomeDeadLetterQueue
+            });
 
         foreach (var routingKey in new[]
                  {
@@ -152,15 +171,17 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
             await db.Orders.ExecuteDeleteAsync();
         }
 
-        // The queue matters as much as the tables: an outcome left behind would be consumed by the
+        // The queues matter as much as the tables: an outcome left behind would be consumed by the
         // next test and read as its own, which looks like a duplicated message rather than a missed
-        // cleanup.
+        // cleanup. The dead-letter queue is purged for the same reason — a leftover poison delivery
+        // would be counted by the next test's dead-letter assertions.
         var factory = new ConnectionFactory { Uri = new Uri(BrokerUrl) };
 
         await using var connection = await factory.CreateConnectionAsync();
         await using var channel = await connection.CreateChannelAsync();
 
         await channel.QueuePurgeAsync(StockEventTopology.OutcomeQueue);
+        await channel.QueuePurgeAsync(StockEventTopology.OutcomeDeadLetterQueue);
 
         Catalog.Reset();
     }
@@ -256,6 +277,142 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
             basicProperties: properties,
             body: Encoding.UTF8.GetBytes(
                 JsonSerializer.Serialize(payload, OrderPlaced.JsonOptions)));
+    }
+
+    /// <summary>
+    /// Publishes an arbitrary body on an outcome routing key, with an optional AMQP <c>messageId</c>.
+    /// </summary>
+    /// <remarks>
+    /// The escape hatch the typed publishers deliberately are not: a malformed outcome cannot be built
+    /// from <see cref="StockCommitted"/>, and passing <c>null</c> for the message id reproduces the one
+    /// failure the consumer cannot deduplicate. The routing key is a parameter so a test can also publish
+    /// on a key this queue is not bound to — which the broker routes nowhere, so that case is asserted by
+    /// absence rather than by a dead-letter entry.
+    /// </remarks>
+    public async Task PublishRawOutcomeAsync(string routingKey, string body, string? messageId)
+    {
+        var factory = new ConnectionFactory { Uri = new Uri(BrokerUrl) };
+
+        await using var connection = await factory.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
+
+        var properties = new BasicProperties
+        {
+            MessageId = messageId,
+            ContentType = "application/json",
+            DeliveryMode = DeliveryModes.Persistent
+        };
+
+        await channel.BasicPublishAsync(
+            exchange: StockEventTopology.StockExchange,
+            routingKey: routingKey,
+            mandatory: false,
+            basicProperties: properties,
+            body: Encoding.UTF8.GetBytes(body));
+    }
+
+    /// <summary>
+    /// Waits for one dead-lettered delivery and returns its body, AMQP message id and routing key.
+    /// </summary>
+    /// <remarks>
+    /// A timeout here is a failure, not an absence: the caller has published something it expects to be
+    /// dead-lettered, so "nothing arrived" means the delivery was discarded or is still being processed.
+    /// Use <see cref="DeadLetterCountAsync"/> to assert that nothing was dead-lettered.
+    /// </remarks>
+    public async Task<(string Body, string? MessageId, string RoutingKey, IReadOnlyList<string> OriginalRoutingKeys)>
+        ConsumeDeadLetterAsync()
+    {
+        var delivered = new TaskCompletionSource<(string, string?, string, IReadOnlyList<string>)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var factory = new ConnectionFactory { Uri = new Uri(BrokerUrl) };
+
+        await using var connection = await factory.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
+
+        var consumer = new AsyncEventingBasicConsumer(channel);
+
+        consumer.ReceivedAsync += (_, args) =>
+        {
+            // The body memory belongs to the library and is only valid inside the callback.
+            delivered.TrySetResult((
+                Encoding.UTF8.GetString(args.Body.ToArray()),
+                args.BasicProperties.MessageId,
+                args.RoutingKey,
+                OriginalRoutingKeys(args)));
+
+            return Task.CompletedTask;
+        };
+
+        await channel.BasicConsumeAsync(
+            queue: StockEventTopology.OutcomeDeadLetterQueue,
+            autoAck: true,
+            consumer: consumer);
+
+        using var cts = new CancellationTokenSource(BrokerTimeout);
+        await using var registration = cts.Token.Register(() => delivered.TrySetCanceled(cts.Token));
+
+        return await delivered.Task.WaitAsync(cts.Token);
+    }
+
+    /// <summary>
+    /// The routing keys the delivery had <i>before</i> it was dead-lettered, read from the broker's own
+    /// <c>x-death</c> header.
+    /// </summary>
+    /// <remarks>
+    /// The work queue sets an explicit <c>x-dead-letter-routing-key</c>, so the delivery arrives on the DLQ
+    /// named after the queue and its own routing key is the DLQ's. That does not lose the original: the
+    /// broker records it in <c>x-death</c>, alongside the exchange, the queue and the reason. This is what
+    /// makes a dead-lettered outcome classifiable as a commit or a rejection without guessing from the
+    /// payload's shape — the event type is recoverable, it is simply in a header rather than on the
+    /// delivery. Returns empty if the header is absent, so a caller can assert on it rather than trust it.
+    /// </remarks>
+    private static IReadOnlyList<string> OriginalRoutingKeys(BasicDeliverEventArgs args)
+    {
+        var headers = args.BasicProperties.Headers;
+
+        if (headers is null
+            || !headers.TryGetValue("x-death", out var deaths)
+            || deaths is not IEnumerable<object?> entries)
+        {
+            return [];
+        }
+
+        foreach (var entry in entries)
+        {
+            if (entry is not IDictionary<string, object?> table
+                || !table.TryGetValue("routing-keys", out var keys)
+                || keys is not IEnumerable<object?> keyList)
+            {
+                continue;
+            }
+
+            return keyList
+                .Select(key => key is byte[] bytes ? Encoding.UTF8.GetString(bytes) : key?.ToString() ?? "")
+                .ToArray();
+        }
+
+        return [];
+    }
+
+    /// <summary>
+    /// How many deliveries are sitting in the dead-letter queue, without consuming any.
+    /// </summary>
+    /// <remarks>
+    /// Non-destructive, so a count assertion and a later body assertion can both run. A passive declare is
+    /// also an existence check: if the consumer never declared the dead-letter queue this throws instead
+    /// of returning zero, so a test cannot pass vacuously on a missing queue.
+    /// </remarks>
+    public async Task<uint> DeadLetterCountAsync()
+    {
+        var factory = new ConnectionFactory { Uri = new Uri(BrokerUrl) };
+
+        await using var connection = await factory.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
+
+        var declared = await channel.QueueDeclarePassiveAsync(StockEventTopology.OutcomeDeadLetterQueue);
+
+        return declared.MessageCount;
     }
 
     public async Task<Order?> ReadOrderAsync(Guid orderId)

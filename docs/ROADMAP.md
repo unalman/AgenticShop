@@ -278,14 +278,22 @@ Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **519 t
   — cheap to decide then, expensive to retrofit
 - Saga / process manager in Ordering owning the order lifecycle and compensation — including
   driving Phase 0's terminal `PartiallyConfirmed` orders to a resolved state, which a synchronous
-  orchestrator with no worker can only record. It also makes a persisted `Pending` order the normal
-  case. **Correction:** that needs no status migration. `Pending` is already an `OrderStatus`
+  orchestrator with no worker can only record. A persisted `Pending` order is already the normal case —
+  the flip made it so, without a saga. **Correction:** that needs no status migration. `Pending` is already an `OrderStatus`
   member, already listed in `ck_orders_status_known`, already emitted verbatim by the initial
   migration, and already what `Order.Create` sets — Phase 0 wrote the vocabulary and simply never
   persisted it, and `ContractSchemaAlignmentTests` keeps enum and CHECK in step. What a saga does
   need is the outbox table, plus `UpdatedAtUtc` and a live `xmin` on `Order` if it updates rows
   rather than writing each one once
-- Dead-letter queues, retry policies, at-least-once semantics
+- ~~Dead-letter queues~~, retry policies, at-least-once semantics. **Dead-letter queues done
+  (2026-12-02).** Both consumers nack with `requeue: false` on every path that cannot process a delivery,
+  into `stock.order-placed.dlq` and `ordering.stock-outcomes.dlq`, reached through the default exchange
+  with an explicit dead-letter routing key. Stock **D17** · Ordering **O21**. Nothing is discarded
+  silently any more, and a conservation assertion in each suite pins that every published message ends
+  as an inbox row or a dead-letter entry. **Still open, and deliberately not bundled:** retry policies
+  need scheduling machinery this repository does not have, and nothing replays or prunes either queue —
+  a dead-lettered outcome still leaves its order `Pending` until a human republishes the body. Both
+  belong with Phase 3's worker.
 - ~~Closes the dual-write orphan residual: a process death mid-confirm currently leaves Stock holding
   reservations for an order row that was never written.~~ **Closed (2026-10-23).** Closed, not mitigated.
   The order row is now written *first*, as `Pending`, in the same transaction as the `OrderPlaced` outbox
