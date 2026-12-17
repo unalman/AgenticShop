@@ -1,10 +1,11 @@
-# CI: build, test, and a migrations drift gate. Nothing else — no image build, no publish, no
-# deployment, no cache. What each omission costs is recorded in docs/DECISIONS.md under
-# "CI as a drift gate, not a deployment pipeline".
+# CI: build, test, a migrations drift gate, and — on main only — publishing the six images to ECR
+# over OIDC. No deployment, no cache. The reasoning is recorded in docs/DECISIONS.md under
+# "CI as a drift gate, not a deployment pipeline" and "CI publishes the images to ECR over OIDC".
 #
-# One job, deliberately. The whole suite runs in about a minute, so splitting build / unit /
-# integration into parallel jobs would pay for a second restore and an artifact handoff to save
-# less than the handoff costs.
+# The verify job is one job, deliberately. The whole suite runs in about a minute, so splitting
+# build / unit / integration into parallel jobs would pay for a second restore and an artifact
+# handoff to save less than the handoff costs. The publish job is separate because it needs an AWS
+# identity the test job must never be able to request.
 
 name: CI
 
@@ -13,7 +14,8 @@ on:
     branches: [main]
   pull_request:
 
-# The default token is enough for checkout and nothing else. This pipeline publishes nowhere.
+# The workflow default stays read-only. Only the publish job below requests id-token: write, so
+# the job that runs the tests can never ask for an AWS identity.
 permissions:
   contents: read
 
@@ -44,10 +46,10 @@ jobs:
       - name: Build
         run: dotnet build AgenticShop.slnx --configuration Release
 
-      # 519 tests. The 182 integration tests need Docker, which ubuntu-latest provides, and they
-      # need nothing else: each project starts its own PostgreSQL through Testcontainers. No compose
-      # stack and no `services:` block belongs here — the harness was verified isolated by running it
-      # with `docker compose stop db`, and starting compose would only compete for the same ports.
+      # The integration tests need Docker, which ubuntu-latest provides, and they need nothing
+      # else: each project starts its own PostgreSQL through Testcontainers. No compose stack and
+      # no `services:` block belongs here — the harness was verified isolated by running it with
+      # `docker compose stop db`, and starting compose would only compete for the same ports.
       - name: Test
         run: dotnet test AgenticShop.slnx --configuration Release --no-build
 
@@ -75,7 +77,95 @@ jobs:
           dotnet ef migrations has-pending-model-changes --configuration Release --no-build --project src/AgenticShop.Stock --startup-project src/AgenticShop.Stock
           dotnet ef migrations has-pending-model-changes --configuration Release --no-build --project src/AgenticShop.Ordering --startup-project src/AgenticShop.Ordering
 
-      # Deliberately absent: `docker compose --profile full build`. It is the only thing that would
-      # catch a broken docker/Dockerfile.service, and declining it is a recorded trade-off rather than
-      # an oversight — see docs/DECISIONS.md. Add it when a Dockerfile change has actually gone
-      # unnoticed, not before.
+      # A broken docker/Dockerfile.service or Dockerfile.migrations now fails CI: the publish job
+      # below builds both on every push to main. Pull requests still build no images — that part of
+      # the original trade-off stands, because a PR must not be able to reach ECR at all.
+
+  publish:
+    name: Build and publish images to ECR
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # On this job only. No environment: here — an environment changes the OIDC sub claim and the
+    # role's trust policy stops matching.
+    permissions:
+      contents: read
+      id-token: write
+
+    # A second push waits for the first publish to finish rather than cancelling it: a cancelled
+    # run could leave some images pushed and others not.
+    concurrency:
+      group: ecr-publish
+      cancel-in-progress: false
+
+    steps:
+      # Third-party actions pinned to full commit SHAs, with the version in the comment. A tag can
+      # be repointed; a SHA cannot. Looked up with gh api repos/<owner>/<repo>/commits/<tag>.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The ARN is a secret only because it contains the account id; the role itself grants push
+      # access to six ECR repositories and nothing else. mask-aws-account-id keeps the id out of
+      # the log even where an error message would otherwise print it.
+      - name: Configure AWS credentials over OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_PUBLISH_ROLE_ARN }}
+          aws-region: eu-central-1
+          mask-aws-account-id: true
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+
+      - name: Build and push the six images
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          FULL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="${FULL_SHA:0:7}"
+
+          declare -A PROJECTS=(
+            [catalog]=AgenticShop.Catalog
+            [stock]=AgenticShop.Stock
+            [ordering]=AgenticShop.Ordering
+          )
+
+          # Tags are immutable, so a re-run must skip what already exists. Only
+          # ImageNotFoundException means "missing"; any other error (denied, wrong region,
+          # network) fails the job rather than being read as "not there".
+          missing=()
+          for service in catalog stock ordering; do
+            for suffix in "" "-migrations"; do
+              repo="agenticshop/${service}${suffix}"
+              if aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$TAG" >/dev/null 2>describe-error.txt; then
+                echo "exists, skipping: $repo:$TAG"
+              elif grep -q "ImageNotFoundException" describe-error.txt; then
+                missing+=("$repo")
+              else
+                cat describe-error.txt >&2
+                echo "describe-images failed for $repo with an error other than ImageNotFoundException" >&2
+                exit 1
+              fi
+            done
+          done
+
+          # Build everything missing first, then push: a broken Dockerfile publishes nothing.
+          for repo in "${missing[@]}"; do
+            name="${repo#agenticshop/}"
+            if [[ "$name" == *-migrations ]]; then
+              service="${name%-migrations}"
+              dockerfile=docker/Dockerfile.migrations
+            else
+              service="$name"
+              dockerfile=docker/Dockerfile.service
+            fi
+            docker build -f "$dockerfile" --build-arg "SERVICE=${PROJECTS[$service]}" \
+              --provenance=false -t "$REGISTRY/$repo:$TAG" .
+          done
+
+          for repo in "${missing[@]}"; do
+            docker push "$REGISTRY/$repo:$TAG"
+          done

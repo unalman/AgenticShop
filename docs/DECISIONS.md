@@ -197,7 +197,8 @@ to build; a model change with no migration behind it; and a broken test.
 
 **Decision.** One GitHub Actions workflow, `.github/workflows/ci.yml`, one job: build in Release, run
 all 517 tests, then run `dotnet ef migrations has-pending-model-changes` per service. Triggers on a
-push to `main` and on every pull request. Publishes nothing.
+push to `main` and on every pull request. Publishes nothing. *(The "publishes nothing" part is
+superseded 2026-12-17 by Task 3 — see the next entry. The drift gate and the one-job verify stand.)*
 
 **Why one job.** The suite runs in about a minute. Splitting build, unit and integration across
 parallel jobs would pay for a second restore and an artifact handoff to save less than the handoff
@@ -215,7 +216,9 @@ runs migrations at startup, the warning never fires, and the same drift surfaces
 `42703` on the first query selecting the column. The gate covers that path, and it names the problem —
 "Add a new migration" — instead of leaving 35 host-startup failures to be read back to a cause.
 
-**Declined, with the cost recorded.** No image build, so nothing catches a broken
+**Declined, with the cost recorded.** *(Partly superseded 2026-12-17 by Task 3: the image build and
+the publish now exist, on main only. The cache, the vulnerability scan and the deployment stay
+declined.)* No image build, so nothing catches a broken
 `docker/Dockerfile.service` — add it when a Dockerfile change has actually gone unnoticed, not before.
 No NuGet cache, because `setup-dotnet`'s `cache: true` wants a lock file this repository does not
 generate. No `dotnet list package --vulnerable`, even though the revisit trigger for it was "once CI
@@ -228,6 +231,53 @@ that reason. And the gate needs no database, but only because `dotnet ef` runs t
 by default, where `appsettings.Development.json` supplies a connection string that is never dialled —
 setting `ASPNETCORE_ENVIRONMENT` in the workflow would make `RequireConnectionString` throw at startup
 and fail the gate for a reason that has nothing to do with drift.
+
+### CI publishes the images to ECR over OIDC
+
+**Context.** Task 3 (`docs/tasks/03-publish-images.md`, 2026-12-17). The owner built six images on a
+laptop and pushed them by hand. Instead, every commit on `main` that passes CI gets its six images
+in ECR, tagged with that commit. This replaces the "publishes nowhere" decision above in that scope
+and no further: **CI still deploys nothing.**
+
+**Decision.** A second job in `ci.yml`, `needs: verify`, on push to `main` only — documentation
+commits included, because a path filter would skip a code change whose first run failed and was
+followed by a documentation commit; ECR keeps five tags, so storage stays bounded. GitHub OIDC
+assumes the IAM role `agenticshop-github-publish` (one-hour session) in `deploy/aws/github.tf` — the
+state that is not destroyed. Trust policy: `StringEquals` on **both** `aud` and `sub`, no wildcard
+anywhere. The role can push to the six repositories and nothing else: no delete action, no `ecr:*`;
+`GetAuthorizationToken` on `*` is the one action AWS offers no narrower resource for. Tag: the first
+7 characters of the commit SHA, the same as `git rev-parse --short HEAD`. `deploy/eks/deploy.ps1`
+lost its default tag — a stale default pointed at an image without authentication.
+
+**The traps, each of which fails quietly or publicly:**
+
+- **The immutable `sub`.** Repositories created after 2026-07-15 use GitHub's immutable subject with
+  numeric owner and repository ids: `repo:unalman@8218105/AgenticShop@1384010565:ref:refs/heads/main`.
+  The familiar `repo:unalman/AgenticShop:...` form would never match, and the only symptom is
+  `Not authorized to perform sts:AssumeRoleWithWebIdentity`. Verified against the repository with
+  `gh api repos/unalman/AgenticShop/actions/oidc/customization/sub` (`sub_claim_prefix`); the prefix
+  is a Terraform variable with that default.
+- **No `environment:` on the job.** An environment changes the `sub` claim and the role stops
+  matching.
+- **Permissions on the publish job only.** The workflow default stays `contents: read`, so the job
+  that runs the tests can never request an AWS identity.
+- **Immutable tags on a re-run.** Before building, ask ECR whether the tag exists and skip it if it
+  does. Only `ImageNotFoundException` means "missing"; any other error (denied, wrong region,
+  network) fails the job instead of being read as "not there". Build all missing images first, then
+  push, so a broken Dockerfile publishes nothing.
+- **The repository and its Actions logs are public.** `mask-aws-account-id: true`; the role ARN is a
+  GitHub secret (`AWS_PUBLISH_ROLE_ARN`) only because it contains the account id; the README's
+  `gh secret set` command pipes `terraform output` straight into the secret and prints no ARN.
+- **Third-party actions pinned to full commit SHAs**, version in a comment, looked up with `gh api`
+  — never written from memory. A tag can be repointed; a SHA cannot.
+
+**Out of scope, deliberately:** deploying to EKS (the platform is destroyed between sessions, so
+there is usually nothing to deploy to), changing the tag retention, vulnerability gates, layer
+caching, multi-architecture images.
+
+**Status.** Code written and verified locally 2026-12-17 (`terraform plan`, `actionlint`, local
+builds of all six images, the tag-exists logic against a stubbed `aws`); **not applied** — the owner
+runs `terraform apply` and `gh secret set`. The OIDC login itself cannot be verified before that.
 
 ---
 

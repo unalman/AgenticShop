@@ -232,8 +232,10 @@ configured once in `AgenticShop.Shared/Logging`) · **OpenTelemetry tracing in a
 **dependency-aware health checks** (`docs/ARCHITECTURE.md` §4.10, response writer in
 `AgenticShop.Shared/Health`) · **service containers** — one shared `docker/Dockerfile.service` behind
 compose's opt-in `full` profile (→ "One Dockerfile for three services") · **a CI gate** —
-`.github/workflows/ci.yml`: build, the full suite, and a per-service migrations drift check (→
-"CI as a drift gate, not a deployment pipeline") · **RabbitMQ in compose** — in the **default**
+`.github/workflows/ci.yml`: build, the full suite, a per-service migrations drift check (→
+"CI as a drift gate, not a deployment pipeline"), and — on `main` only — publishing the six images
+to ECR over GitHub OIDC (Task 3 → "CI publishes the images to ECR over OIDC"). **CI still deploys
+nothing**; `deploy/eks/deploy.ps1 -Tag <commit>` stays manual · **RabbitMQ in compose** — in the **default**
 profile, not `full`, because a broker has no host-process equivalent and no port to collide with, so
 `dotnet watch` keeps working and gains something to publish to (→ "RabbitMQ, in compose's default
 profile").

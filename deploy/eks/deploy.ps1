@@ -1,13 +1,24 @@
 # Deploys AgenticShop to the EKS cluster made by deploy/aws/platform. Safe to run again.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File deploy/eks/deploy.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File deploy/eks/deploy.ps1 -Tag (git rev-parse --short HEAD)
+#
+# -Tag is required: the first 7 characters of a commit whose images CI published to ECR. There is
+# no default — a stale default once pointed at an image without authentication.
 #
 # Needs: AWS_PROFILE set and signed in, the "agenticshop-aws" kubectl context, images in ECR.
 # Order: namespace -> secrets -> logging agent -> databases -> RabbitMQ -> migrations -> services.
 # The logging agent starts before the migration Jobs so their output is captured too.
-param([string]$Tag = "488ce10")
+param([string]$Tag)
 
 $ErrorActionPreference = "Stop"
+
+# Fail before any AWS or kubectl call. Not a Mandatory parameter: that prompts interactively
+# instead of failing, which hangs an unattended run.
+if (-not $Tag) {
+  Write-Host "-Tag is required: the first 7 characters of a commit whose images CI published to ECR."
+  Write-Host "Example: powershell -NoProfile -ExecutionPolicy Bypass -File deploy/eks/deploy.ps1 -Tag (git rev-parse --short HEAD)"
+  exit 1
+}
 $OutputEncoding = New-Object System.Text.UTF8Encoding $false   # No byte-order mark in text piped to kubectl.
 $eks = $PSScriptRoot
 $aws = Join-Path (Split-Path $PSScriptRoot -Parent) "aws"

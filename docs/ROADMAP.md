@@ -419,6 +419,13 @@ Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
   smokes mint or fetch tokens. Verified locally (642 tests) and on EKS, where the
   smoke test placed an order with a real Cognito token. See `DECISIONS.md` → "Authentication: Cognito, JWT bearer in Shared, and the
   customer on the order", Ordering **O25**
+- GitHub Actions publishes the images (Task 3): **code written 2026-12-17, not applied** — a
+  `publish` job in `ci.yml` (`needs: verify`, push to `main` only) assumes an IAM role over GitHub
+  OIDC (`deploy/aws/github.tf`) and pushes the six images to ECR, tagged with the first 7 characters
+  of the commit; re-runs skip existing tags. `deploy/eks/deploy.ps1` lost its default tag. Verified
+  locally (`terraform plan`, `actionlint`, six local builds, stubbed tag-exists logic); the owner
+  runs `terraform apply` and `gh secret set AWS_PUBLISH_ROLE_ARN`. CI still deploys nothing. See
+  `DECISIONS.md` → "CI publishes the images to ECR over OIDC"
 - YARP API gateway as the single entry point — deferred behind the base deploy
 - Service discovery and mTLS — deferred
 - k6 load testing; failure and chaos injection — deferred

@@ -5,11 +5,15 @@ Runs the services on the cluster and database that [`../aws/platform`](../aws/pl
 ```powershell
 $env:AWS_PROFILE = "agenticshop"
 aws eks update-kubeconfig --name agenticshop --region eu-central-1 --profile agenticshop --alias agenticshop-aws
-powershell -NoProfile -ExecutionPolicy Bypass -File deploy/eks/deploy.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/eks/deploy.ps1 -Tag (git rev-parse --short HEAD)
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy/eks/smoke.ps1
 ```
 
-`deploy.ps1` is safe to run again. `-Tag` picks another image version.
+`deploy.ps1` is safe to run again. **`-Tag` is required** — the first 7 characters of a commit whose
+images CI published to ECR (every push to `main` that passes CI gets its six images). Without it the
+script stops at once, before any AWS or kubectl call. ECR's lifecycle keeps the **five most recent
+tagged images** per repository, so only the five newest published commits can be deployed; an older
+tag is gone and must be rebuilt by hand ([`../aws/README.md`](../aws/README.md) §4).
 
 Delete the namespace **before** `terraform destroy`, or RabbitMQ's disk is left behind and billed:
 
@@ -44,9 +48,9 @@ that `deploy.ps1` fills from the `deploy/aws` Terraform outputs — Cognito live
 `platform`, so users survive a platform destroy. No signing key is ever deployed: the services
 validate Cognito's RS256 tokens against the issuer's metadata.
 
-**The auth change needs new images.** Images tagged `488ce10`, the default of `deploy.ps1`, predate
-it; `85d89d8` is the first tag that contains it. Always pass the tag: `deploy.ps1 -Tag 85d89d8`, or a
-newer one pushed as in [`../aws/README.md`](../aws/README.md) §4. `smoke.ps1` creates a temporary Cognito user with a random password, adds it to `admin`,
+**Which tag to deploy.** CI publishes every `main` commit that passes the tests, tagged with its
+first 7 characters; `git rev-parse --short HEAD` names the newest one. Images tagged `488ce10`
+predate authentication — never deploy them. `smoke.ps1` creates a temporary Cognito user with a random password, adds it to `admin`,
 signs it in with `admin-initiate-auth`, sends the access token, and deletes the user in `finally` —
 also after a failure. Neither the token nor the password is printed.
 

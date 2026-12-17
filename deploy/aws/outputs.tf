@@ -27,3 +27,8 @@ output "user_pool_id" {
   description = "The user pool id, for admin API calls (create user, add to group)."
   value       = aws_cognito_user_pool.main.id
 }
+
+output "github_publish_role_arn" {
+  description = "Role the CI publish job assumes over OIDC. Store it as the GitHub secret AWS_PUBLISH_ROLE_ARN — it contains the account id, which is why it is a secret even though the role itself is not."
+  value       = aws_iam_role.github_publish.arn
+}

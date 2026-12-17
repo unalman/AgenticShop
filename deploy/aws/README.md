@@ -2,8 +2,8 @@
 
 The first increment of Phase 4's AWS leg, in Terraform. It creates nothing that runs: one monthly
 budget with e-mail alerts, six private ECR repositories (an API image and a migration image per
-service), and the Cognito user pool that issues the tokens the services validate. VPC, RDS and EKS
-come later.
+service), the Cognito user pool that issues the tokens the services validate, and the OIDC role
+GitHub Actions assumes to publish images. VPC, RDS and EKS come later.
 
 Nothing here is reachable from the internet. The APIs now require bearer tokens (Task 2), but they
 are still not published — authentication is not a reason to expose them.
@@ -15,7 +15,8 @@ are still not published — authentication is not a reason to expose them.
 | `budget.tf` | The monthly budget and its three alerts |
 | `ecr.tf` | The repositories and their clean-up policy |
 | `cognito.tf` | The user pool, its app client and the `admin` group |
-| `outputs.tf` | Values needed for pushing images and configuring auth |
+| `github.tf` | The GitHub OIDC provider and the publish role |
+| `outputs.tf` | Values needed for pushing images, configuring auth and connecting CI |
 
 All commands are PowerShell, run from `deploy/aws`.
 
@@ -28,8 +29,9 @@ winget install --id Hashicorp.Terraform --exact
 ```
 
 In the AWS console, enable MFA on the root user, then create an IAM user with MFA for daily work and stop
-using root. That user needs permission to manage Budgets, ECR and Cognito, plus the AWS managed policy
-`SignInLocalDevelopmentAccess` for `aws login`. Do not create an access key.
+using root. That user needs permission to manage Budgets, ECR, Cognito and IAM (the OIDC provider and
+publish role), plus the AWS managed policy `SignInLocalDevelopmentAccess` for `aws login`. Do not
+create an access key.
 
 Create your variables file and put your own e-mail address in it. It is gitignored:
 
@@ -61,13 +63,17 @@ terraform apply step1.tfplan
 ```
 
 - `init` downloads the AWS provider and writes `.terraform.lock.hcl`, which **is** committed.
-- `plan` changes nothing. On a new account expect **16 to add, 0 to change, 0 to destroy**: one budget,
-  six repositories, six lifecycle policies, and three Cognito resources (pool, client, `admin` group).
+- `plan` changes nothing. On a new account expect **19 to add, 0 to change, 0 to destroy**: one budget,
+  six repositories, six lifecycle policies, three Cognito resources (pool, client, `admin` group),
+  and three GitHub resources (OIDC provider, publish role, its policy).
 - `apply` runs exactly the saved plan, without a further prompt.
 
-## 4. Push an image
+## 4. Push an image by hand (the fallback)
 
-With Docker running. The tag is the Git commit, so commit first or the tag will not describe the image:
+CI does this automatically now (§5): every push to `main` that passes the tests gets its six images
+in ECR, tagged with the first 7 characters of the commit. Push by hand only to rebuild a tag the
+lifecycle policy has expired, or before CI is connected. With Docker running. The tag is the Git
+commit, so commit first or the tag will not describe the image:
 
 ```powershell
 $registry = terraform output -raw registry
@@ -94,7 +100,23 @@ Two Windows problems shape the login, both measured here:
 `--provenance=false` pushes one plain image instead of an index plus untagged attestation manifests. Tags
 are immutable, so pushing a different build under the same tag is rejected.
 
-## 5. Cognito users
+## 5. Connect CI to ECR
+
+Once, after `apply`. The publish job in `.github/workflows/ci.yml` assumes the role over OIDC — no
+AWS key is stored in GitHub, and the credentials expire by themselves. Only a workflow on `main` of
+this repository can assume it; a pull request or a fork cannot. Store the role ARN as a repository
+secret, from `deploy/aws`, so the ARN is never printed:
+
+```powershell
+gh secret set AWS_PUBLISH_ROLE_ARN --body (terraform output -raw github_publish_role_arn)
+```
+
+It is a secret only because the ARN contains the account id, and **the repository and its Actions
+logs are public**. After this, every push to `main` that passes CI publishes its six images; re-runs
+skip tags that already exist (tags are immutable). CI still deploys nothing — `deploy/eks/deploy.ps1
+-Tag <commit>` remains a deliberate, manual step.
+
+## 6. Cognito users
 
 The pool allows **admin-created users only** — there is no public sign-up. No users live in Terraform:
 their passwords would end up in the state file. Create one in the console (Cognito → user pools →
@@ -112,14 +134,15 @@ The app client has no secret and allows SRP, refresh and admin-user-password flo
 temporary user through these same admin APIs. The services need only the issuer and client id
 (`auth_issuer`, `auth_client_id` outputs) — never a password or a signing key.
 
-## 6. Tear down
+## 7. Tear down
 
 ```powershell
 terraform destroy
 ```
 
-This deletes the repositories **and every image in them**, the budget alert, and the Cognito pool
-**with every user in it**. Images can be rebuilt from Git; users cannot. To keep the alert or the
+This deletes the repositories **and every image in them**, the budget alert, the Cognito pool
+**with every user in it**, and the OIDC provider and publish role (CI can no longer push until they
+are applied again). Images can be rebuilt from Git; users cannot. To keep the alert or the
 users while other things still run, leave this step in place: empty repositories store nothing, and
 an unused pool costs nothing.
 
