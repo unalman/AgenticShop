@@ -3,10 +3,12 @@
 # This is the real MVP test: Ordering -> broker -> Stock consumer -> outcome -> Ordering settles.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/smoke.ps1
+param(
+  [string]$catalog  = "http://localhost:5081",
+  [string]$stock    = "http://localhost:5082",
+  [string]$ordering = "http://localhost:5083"
+)
 $ErrorActionPreference = "Stop"
-$catalog  = "http://localhost:5081"
-$stock    = "http://localhost:5082"
-$ordering = "http://localhost:5083"
 
 function PostJson($uri, $body, $headers) {
   Invoke-WebRequest -UseBasicParsing -Method Post -Uri $uri -ContentType "application/json" -Headers $headers -Body ($body | ConvertTo-Json -Depth 6)

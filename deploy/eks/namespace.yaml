@@ -1,0 +1,7 @@
+# One namespace for everything, so the whole deployment can be listed or deleted as a unit.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agenticshop
+  labels:
+    app.kubernetes.io/part-of: agenticshop

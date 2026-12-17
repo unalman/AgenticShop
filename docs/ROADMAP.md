@@ -400,7 +400,9 @@ Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
   is applied explicitly via EF migration bundles), ConfigMap/Secret config, NodePort access.
   Helm/Kustomize and a real ingress come after the raw manifests work
 - AWS: **step 1 applied (2026-12-15)** — Terraform in `deploy/aws/` for a monthly budget alert and the
-  ECR repositories. VPC, RDS and EKS follow; authentication is required before anything is exposed
+  ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
+  its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order
+  settled end to end there. Nothing is reachable from the internet; authentication is required first
 - YARP API gateway as the single entry point — deferred behind the base deploy
 - Service discovery and mTLS — deferred
 - k6 load testing; failure and chaos injection — deferred

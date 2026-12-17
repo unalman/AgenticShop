@@ -1,0 +1,102 @@
+# One Job per service, applying its EF Core migrations once. They must finish before the services start:
+# the services run as Production, where nothing migrates at startup.
+# Startup validation also runs inside the bundle, which is why a migration is given the broker URL.
+# REGISTRY and TAG are filled in by deploy.ps1.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: catalog-migration
+  namespace: agenticshop
+  labels:
+    app: catalog
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: catalog
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: REGISTRY/agenticshop/catalog-migrations:TAG
+          command: ["sh", "-c"]
+          args: ['./efbundle --connection "$ConnectionStrings__Catalog"']
+          env:
+            # The bundle re-runs the design-time host at startup, and Program.cs validates
+            # ConnectionStrings:Catalog BEFORE --connection is applied. So the real config key must be
+            # present as an env var, not just passed as a bundle argument. .NET reads
+            # ConnectionStrings__Catalog as ConnectionStrings:Catalog.
+            - name: ConnectionStrings__Catalog
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-secret
+                  key: ConnectionStrings__Catalog
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: stock-migration
+  namespace: agenticshop
+  labels:
+    app: stock
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: stock
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: REGISTRY/agenticshop/stock-migrations:TAG
+          command: ["sh", "-c"]
+          args: ['./efbundle --connection "$ConnectionStrings__Stock"']
+          env:
+            - name: ConnectionStrings__Stock
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: ConnectionStrings__Stock
+            - name: RabbitMq__Url
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: RabbitMq__Url
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ordering-migration
+  namespace: agenticshop
+  labels:
+    app: ordering
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: ordering
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: REGISTRY/agenticshop/ordering-migrations:TAG
+          command: ["sh", "-c"]
+          args: ['./efbundle --connection "$ConnectionStrings__Ordering"']
+          env:
+            - name: ConnectionStrings__Ordering
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: ConnectionStrings__Ordering
+            - name: RabbitMq__Url
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: RabbitMq__Url
+            # Not a secret, the in-cluster DNS name of Catalog's Service. Ordering resolves every
+            # order line against Catalog mid-placement, so startup requires this base URL.
+            - name: Services__Catalog__BaseUrl
+              value: "http://catalog:8080"
