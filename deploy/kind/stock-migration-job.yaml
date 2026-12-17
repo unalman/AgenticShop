@@ -13,6 +13,11 @@ stringData:
   # in-cluster Service DNS names.
   ConnectionStrings__Stock: "Host=postgres;Port=5432;Database=agenticshop_stock;Username=stock_svc;Password=local_only_stock"
   RabbitMq__Url: "amqp://local_only_rabbit:local_only_rabbit@rabbitmq:5672/"
+  # LOCAL-ONLY published placeholders — the same values as appsettings.Development.json, so one
+  # HS256 token from scripts/new-dev-token.ps1 works against the cluster too.
+  Auth__Issuer: "https://agenticshop.local"
+  Auth__ClientId: "agenticshop-local"
+  Auth__SigningKey: "local_only_dev_signing_key_0123456789abcdef"
 ---
 apiVersion: batch/v1
 kind: Job

@@ -955,6 +955,47 @@ protecting anything real.
 startup fails if a connection string is absent, so no non-Development config file needs one;
 `UserSecretsId` is declared for anyone who wants different local values.
 
+### Authentication: Cognito, JWT bearer in Shared, and the customer on the order
+
+**Context.** The owner lifted the authentication deferral for Task 2 (`docs/tasks/02-authentication.md`,
+2026-12-17). The MVP's APIs were unauthenticated, which is fine on a loopback-bound laptop and a
+throwaway local cluster, and the one thing that had to exist before anything could be exposed.
+
+**Decision.** Amazon Cognito issues tokens; no service stores a password or builds a login endpoint.
+JWT bearer is configured once in `AgenticShop.Shared/Authentication/ServiceAuthentication.cs`, with a
+deny-by-default fallback policy and an admin policy keyed on the Cognito group `admin`. Access:
+Catalog reads public, writes admin; Stock entirely admin; Ordering placement any signed-in user,
+reads owner-only. The order's owner is the token's `sub`, stored as `Order.CustomerId`; someone
+else's order answers **404, not 403**, so its existence is not revealed. The idempotency key becomes
+per-customer: primary key `(customer_id, key)` under the unchanged constraint name, migration
+`AddCustomerOwnership` backfilling `legacy-unowned` and then dropping the default. Local runs, kind
+and tests use the same code with a symmetric HS256 `local_only_` key; a real deployment validates
+RS256 against the issuer's metadata, with no signing key anywhere outside Development.
+
+**The traps, each of which fails quietly:**
+
+- **Cognito access tokens carry no `aud`.** Audience validation is off; `OnTokenValidated` checks
+  `client_id` and `token_use = "access"` instead. Without that check an ID token is accepted as an
+  access token.
+- **`MapInboundClaims = false`**, or `sub` arrives renamed to a long SOAP-era URI and every owner
+  lookup silently finds nothing. The role claim is `cognito:groups`.
+- **Pipeline order**: `UseAuthentication`/`UseAuthorization` after `UseCorrelationId`, request logging
+  and `UseExceptionHandler`. Let the framework insert them and a 401 loses its correlation id.
+- **The migration bundle needs no Auth values** — measured: `RequireAuthSettings` runs after
+  `Build()`, which EF's design-time host intercepts, so the bundle starts without them (it fails
+  later, on the database connection, as expected). The connection-string validation fires inside
+  registration, which is why that one *does* need injecting.
+- **A symmetric key outside Development logs one startup warning** — it is the local/test mode, not
+  a real deployment.
+
+**Guards.** Real signed tokens over HTTP, no fake authentication handler (a fake would skip exactly
+the checks above); the anonymous-endpoint set is asserted against the host's own `EndpointDataSource`;
+each service's unit tests assert the shipped non-Development `appsettings.json` carries no signing
+key; the migration test seeds rows at the previous migration and proves they survive.
+
+**Status.** Code written and verified locally 2026-12-17; **not applied to AWS.** Cognito lives in
+`deploy/aws` (not `platform`) so users survive a platform destroy.
+
 ### Fail fast on missing configuration
 
 A service that boots, reports healthy, and then 500s on every request is worse than one that
@@ -977,7 +1018,7 @@ Each was considered and declined, with the phase that would justify it:
 | Declined | Why not yet |
 |---|---|
 | Redis | No cache pressure, and the store it was meant to hold already exists: `OrderIdempotencyKey` is a PostgreSQL table in Ordering's own database, reached through `OrderingDbContext.IdempotencyKeys`. **Removed from `docs/ROADMAP.md` in December 2026 rather than deferred to a phase** — the project owner's stated target is an MVP deployed to Kubernetes for testing, and a second datastore buys nothing on the way there. It is still not to be added: `AGENTS.md` §8 moved it from "still deferred" to "do not add at this size", which is the honest reason it was declined. Re-earning it needs measured read pressure on Catalog, not a plan |
-| Authentication / authorization | Deferred by the project owner. Adding it later needs a customer identity column on `Order` plus a cross-cutting policy — a migration and a concern, which is why no placeholder seam was pre-built |
+| Authentication / authorization | **Lifted 2026-12-17 by the project owner (Task 2)** — see "Authentication: Cognito, JWT bearer in Shared, and the customer on the order" under Security and configuration. The customer identity column on `Order` and the per-customer idempotency key shipped with it |
 | Kubernetes / Helm, YARP gateway | Phase 4 |
 | CQRS, DDD tactical patterns, event sourcing | No read pressure, no aggregate boundaries to enforce |
 | Reservation expiry / `ExpiresAtUtc` | Phase 3. Release is an explicit call only; no background worker. The cost became concrete with Ordering: a release that fails during compensation strands the hold, and nothing lifts it. Since Phase 1 the same worker would also lift a stranded idempotency claim |

@@ -12,6 +12,8 @@ public class OrderTests
 {
     private static readonly Guid OrderId = Guid.NewGuid();
 
+    private const string CustomerId = "test-customer";
+
     private static OrderLine Line(
         Guid? productId = null,
         decimal unitPrice = 10.00m,
@@ -25,7 +27,7 @@ public class OrderTests
             unitPrice,
             quantity);
 
-    private static Order NewOrder() => Order.Create(OrderId, "USD", [Line()]);
+    private static Order NewOrder() => Order.Create(OrderId, CustomerId, "USD", [Line()]);
 
     [Fact]
     public void Create_StartsPendingAndNotTerminal()
@@ -61,7 +63,7 @@ public class OrderTests
         // Which is what removes the need for a sequence: nothing has to be allocated, so nothing
         // has to be reset between tests and nothing can be skipped by a rolled-back transaction.
         var first = NewOrder();
-        var second = Order.Create(OrderId, "USD", [Line()]);
+        var second = Order.Create(OrderId, CustomerId, "USD", [Line()]);
 
         second.OrderNumber.Should().Be(first.OrderNumber);
     }
@@ -70,7 +72,7 @@ public class OrderTests
     public void TwoOrdersPlacedOnTheSameDayGetDifferentNumbers()
     {
         var otherId = Guid.NewGuid();
-        var other = Order.Create(otherId, "USD", [Line(orderId: otherId)]);
+        var other = Order.Create(otherId, CustomerId, "USD", [Line(orderId: otherId)]);
 
         NewOrder().OrderNumber.Should().NotBe(other.OrderNumber);
     }
@@ -78,7 +80,7 @@ public class OrderTests
     [Fact]
     public void Create_SumsTheRoundedLineTotals()
     {
-        var order = Order.Create(OrderId, "USD",
+        var order = Order.Create(OrderId, CustomerId, "USD",
         [
             Line(unitPrice: 1.005m, quantity: 3),
             Line(unitPrice: 2.50m, quantity: 2)
@@ -107,7 +109,7 @@ public class OrderTests
     [Fact]
     public void Create_RejectsAnEmptyId()
     {
-        var act = () => Order.Create(Guid.Empty, "USD", [Line()]);
+        var act = () => Order.Create(Guid.Empty, CustomerId, "USD", [Line()]);
 
         act.Should().Throw<ArgumentException>();
     }
@@ -119,7 +121,7 @@ public class OrderTests
     [InlineData("USDD")]
     public void Create_RejectsACurrencyThatIsNotThreeCharacters(string? currency)
     {
-        var act = () => Order.Create(OrderId, currency!, [Line()]);
+        var act = () => Order.Create(OrderId, CustomerId, currency!, [Line()]);
 
         act.Should().Throw<ArgumentException>();
     }
@@ -127,13 +129,13 @@ public class OrderTests
     [Fact]
     public void Create_NormalisesTheCurrencyItSnapshots()
     {
-        Order.Create(OrderId, " usd ", [Line()]).Currency.Should().Be("USD");
+        Order.Create(OrderId, CustomerId, " usd ", [Line()]).Currency.Should().Be("USD");
     }
 
     [Fact]
     public void Create_RejectsNullLines()
     {
-        var act = () => Order.Create(OrderId, "USD", null!);
+        var act = () => Order.Create(OrderId, CustomerId, "USD", null!);
 
         act.Should().Throw<ArgumentNullException>();
     }
@@ -141,7 +143,7 @@ public class OrderTests
     [Fact]
     public void Create_RejectsAnOrderWithNoLines()
     {
-        var act = () => Order.Create(OrderId, "USD", []);
+        var act = () => Order.Create(OrderId, CustomerId, "USD", []);
 
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
@@ -151,7 +153,7 @@ public class OrderTests
     {
         var lines = Enumerable.Range(0, Order.MaxLines + 1).Select(_ => Line()).ToList();
 
-        var act = () => Order.Create(OrderId, "USD", lines);
+        var act = () => Order.Create(OrderId, CustomerId, "USD", lines);
 
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
@@ -161,7 +163,7 @@ public class OrderTests
     {
         var lines = Enumerable.Range(0, Order.MaxLines).Select(_ => Line()).ToList();
 
-        Order.Create(OrderId, "USD", lines).Lines.Should().HaveCount(Order.MaxLines);
+        Order.Create(OrderId, CustomerId, "USD", lines).Lines.Should().HaveCount(Order.MaxLines);
     }
 
     [Fact]
@@ -172,7 +174,7 @@ public class OrderTests
         // forgetting to combine into a loud failure rather than a refused reservation.
         var productId = Guid.NewGuid();
 
-        var act = () => Order.Create(OrderId, "USD", [Line(productId), Line(productId)]);
+        var act = () => Order.Create(OrderId, CustomerId, "USD", [Line(productId), Line(productId)]);
 
         act.Should().Throw<ArgumentException>().WithMessage("*more than one line*");
     }
@@ -180,7 +182,7 @@ public class OrderTests
     [Fact]
     public void Create_RejectsALineThatBelongsToAnotherOrder()
     {
-        var act = () => Order.Create(OrderId, "USD", [Line(orderId: Guid.NewGuid())]);
+        var act = () => Order.Create(OrderId, CustomerId, "USD", [Line(orderId: Guid.NewGuid())]);
 
         act.Should().Throw<ArgumentException>();
     }
@@ -190,7 +192,7 @@ public class OrderTests
     {
         // Left to PostgreSQL this is a 22003 that names no order; caught here it is a 400 raised
         // before anything is reserved.
-        var act = () => Order.Create(OrderId, "USD", [Line(unitPrice: Order.MaxTotalAmount, quantity: 2)]);
+        var act = () => Order.Create(OrderId, CustomerId, "USD", [Line(unitPrice: Order.MaxTotalAmount, quantity: 2)]);
 
         act.Should().Throw<ArgumentOutOfRangeException>();
     }
@@ -198,9 +200,46 @@ public class OrderTests
     [Fact]
     public void Create_AcceptsATotalExactlyAtTheMaximum()
     {
-        var order = Order.Create(OrderId, "USD", [Line(unitPrice: Order.MaxTotalAmount, quantity: 1)]);
+        var order = Order.Create(OrderId, CustomerId, "USD", [Line(unitPrice: Order.MaxTotalAmount, quantity: 1)]);
 
         order.TotalAmount.Should().Be(Order.MaxTotalAmount);
+    }
+
+    [Fact]
+    public void Create_KeepsTheCustomerIdTheCallerSupplied()
+    {
+        // The owner is the token's sub, passed in by the endpoint — never generated, never read
+        // from the request body.
+        NewOrder().CustomerId.Should().Be(CustomerId);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Create_RejectsAMissingCustomerId(string? customerId)
+    {
+        var act = () => Order.Create(OrderId, customerId!, "USD", [Line()]);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void Create_RejectsACustomerIdTooLongForTheColumn()
+    {
+        var customerId = new string('c', Order.CustomerIdMaxLength + 1);
+
+        var act = () => Order.Create(OrderId, customerId, "USD", [Line()]);
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void Create_AcceptsACustomerIdExactlyAtTheMaximum()
+    {
+        var customerId = new string('c', Order.CustomerIdMaxLength);
+
+        Order.Create(OrderId, customerId, "USD", [Line()]).CustomerId.Should().Be(customerId);
     }
 
     [Fact]
@@ -274,7 +313,7 @@ public class OrderTests
     {
         // An order is write-once: the status is the only thing that moves after construction, and it
         // moves before the row is ever written.
-        var order = Order.Create(OrderId, "USD", [Line(unitPrice: 4.20m, quantity: 3)]);
+        var order = Order.Create(OrderId, CustomerId, "USD", [Line(unitPrice: 4.20m, quantity: 3)]);
         var before = (order.TotalAmount, order.PlacedAtUtc, order.OrderNumber, order.Lines.Count);
 
         order.Confirm();

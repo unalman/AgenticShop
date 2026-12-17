@@ -1,3 +1,4 @@
+using AgenticShop.Shared.Authentication;
 using AgenticShop.Shared.Health;
 using AgenticShop.Shared.Logging;
 using AgenticShop.Shared.Middleware;
@@ -42,6 +43,10 @@ builder.Services.AddDbContext<StockDbContext>(options => options
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<StockExceptionHandler>();
 
+// JWT bearer with a deny-by-default fallback policy; every Stock endpoint is administrator-only.
+// The Cognito traps are specified once in Shared.
+builder.Services.AddServiceAuthentication(builder.Configuration);
+
 // Both halves of the messaging path, registered together because neither works alone: the consumer
 // writes outcome rows that only the publisher drains, and a publisher with nothing writing rows is
 // idle. The consumer is the only way stock moves now — the synchronous reserve endpoint is gone, so
@@ -84,6 +89,9 @@ OutboxPublisher.RequireBrokerUrl(app.Configuration);
 // every delivery and replays none — a loop that looks alive and recovers nothing.
 DeadLetterReplay.RequireReplaySettings(app.Configuration);
 
+ServiceAuthentication.RequireAuthSettings(
+    app.Configuration, app.Environment, app.Services.GetRequiredService<ILoggerFactory>());
+
 // Correlation id first so failures raised by later middleware still carry it. The middleware also
 // makes the id ambient for every log line of the request, which is why it has to be out here.
 app.UseCorrelationId();
@@ -95,14 +103,20 @@ app.UseSerilogRequestLogging(options => options.GetLevel = ServiceLogging.Reques
 
 app.UseExceptionHandler();
 
+// After correlation, request logging and the exception handler, before the endpoints: the
+// framework otherwise inserts them first, and a rejected request would lose its correlation id.
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.MapHealthChecks(
     HealthEndpoint.Path,
-    HealthEndpoint.Liveness(app.Environment.IsDevelopment()));
+    HealthEndpoint.Liveness(app.Environment.IsDevelopment()))
+    .AllowAnonymous();
 
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
-    app.MapScalarApiReference();
+    app.MapOpenApi().AllowAnonymous();
+    app.MapScalarApiReference().AllowAnonymous();
 
     using var scope = app.Services.CreateScope();
     await scope.ServiceProvider

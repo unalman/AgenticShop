@@ -26,12 +26,29 @@ kubectl --context agenticshop-aws delete namespace agenticshop
 | Passwords | published placeholders | generated on the first deploy, kept only in the cluster |
 | Disk | kind's `standard` class | an encrypted gp3 EBS disk |
 | Access | host ports 5081-5083 | none from outside; `kubectl port-forward` only |
+| Authentication | the same published `local_only_` HS256 key as Development | Cognito RS256, issuer/client from the `auth-config` ConfigMap |
 
-- **Nothing is exposed to the internet**, because the APIs have no authentication.
+- **Nothing is exposed to the internet.** The APIs now require Cognito-issued bearer tokens, but
+  authentication is not a reason to publish them; `kubectl port-forward` remains the way in.
 - **`init-databases.sh` is not the script compose uses.** The RDS master user is not a superuser, so the
   steps differ; the isolation it produces is the same.
 - **The RDS master password is in the cluster only while `database-init` runs.** The script deletes it
   afterwards.
+
+## Authentication
+
+Catalog reads and the health endpoints are public; Catalog writes and all of Stock need the Cognito
+`admin` group; Ordering placement needs any signed-in user, and an order is readable only by its owner
+(the token's `sub`). The services read `Auth__Issuer`/`Auth__ClientId` from the `auth-config` ConfigMap
+that `deploy.ps1` fills from the `deploy/aws` Terraform outputs — Cognito lives there, not in
+`platform`, so users survive a platform destroy. No signing key is ever deployed: the services
+validate Cognito's RS256 tokens against the issuer's metadata.
+
+**The auth change needs new images.** The images already in ECR predate it. Build and push all six
+under the new commit tag ([`../aws/README.md`](../aws/README.md) §4), then run `deploy.ps1 -Tag <new
+commit>`. `smoke.ps1` creates a temporary Cognito user with a random password, adds it to `admin`,
+signs it in with `admin-initiate-auth`, sends the access token, and deletes the user in `finally` —
+also after a failure. Neither the token nor the password is printed.
 
 ## Finding a failed request
 

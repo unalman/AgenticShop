@@ -411,14 +411,26 @@ transfer rather than merely copy:
 | no navigation properties | none, flat graph | **`Order.Lines` is a real collection** | lines are inside the aggregate; Stock's reservation → stock item key crosses between two |
 | 4xx/5xx only | 4xx/5xx only | **502 exists** | the first service with a dependency, so "we were let down" is a distinct fact from "we have a bug" |
 | no outbound calls | leaf, asserted by test | **one typed client**, asserted by test | the boundary guard inverts rather than disappears. Stock is reached through the broker, so Catalog is the only HTTP seam |
+| no customer identity | none | **`Order.CustomerId` from the token's `sub`** | Task 2: ownership is an HTTP concern — absent from `OrderResponse` and every event. Another customer's order answers 404, not 403, and the idempotency key is per-customer: PK `(customer_id, key)` |
 | structural guards re-derived | re-derived again | **re-derived again** | a copied guard that matches nothing passes vacuously |
 
 Referenced from `AgenticShop.Shared`, not copied: `DataAnnotationValidationFilter`,
-`CorrelationIdMiddleware`, `IRequestContract` and the `ProblemDetailsExceptionHandler` base class.
+`CorrelationIdMiddleware`, `IRequestContract`, the `ProblemDetailsExceptionHandler` base class and
+`ServiceAuthentication` (Task 2).
 Only the test harness is still copied per service, because the integration assemblies must not
 reference each other. Ordering's divergence from the other services — the 502 arm — is reconciled into
 the shared surface rather than forked; see §9. The `orderId` extension was the second and is now
 emitted by nothing, but the mechanism stays in `ExceptionClassification` for the reason §9 gives.
+
+**Authentication and ownership (Task 2, O25).** Placement requires a signed-in user — any user, not an
+admin; Ordering has no admin endpoint. The owner is the token's `sub`, read in the endpoint and passed
+to `OrderPlacer`, never taken from the body. `GET /orders/{id}` filters on id **and** customer in one
+query, so another customer's order is indistinguishable from one that does not exist. The idempotency
+claim carries the customer too: the same key text from two customers is two orders, and a replay looks
+up both halves of the primary key. The constraint name `pk_order_idempotency_keys` is unchanged — the
+handler branches on it. `CustomerId` reaches neither `OrderResponse` nor `OrderPlaced`: Stock has no
+use for it, and a response that echoed it would hand the identifier to any caller who could guess an
+order id.
 
 ## 11. What Ordering still does not exercise
 

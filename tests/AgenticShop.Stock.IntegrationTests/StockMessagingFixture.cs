@@ -14,6 +14,8 @@ using RabbitMQ.Client.Events;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 
+using System.Net.Http.Headers;
+
 namespace AgenticShop.Stock.IntegrationTests;
 
 /// <summary>
@@ -102,6 +104,10 @@ public sealed class StockMessagingFixture : IAsyncLifetime
 
         // Creating the client starts the host, and with it both hosted services.
         Client = _factory.CreateClient();
+
+        // Every Stock endpoint is administrator-only now; this client provisions stock over HTTP.
+        Client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", TestTokens.Mint(admin: true));
 
         await DeclareTopologyAsync();
     }

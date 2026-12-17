@@ -1,6 +1,7 @@
 using AgenticShop.Catalog.Contracts;
 using AgenticShop.Catalog.Data;
 using AgenticShop.Catalog.Domain;
+using AgenticShop.Shared.Authentication;
 using AgenticShop.Shared.Validation;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,36 +18,43 @@ public static class ProductEndpoints
             .WithTags("Products")
             .AddEndpointFilter<DataAnnotationValidationFilter>();
 
+        // Reading the catalog is public — Ordering resolves products without a token, and a
+        // storefront reads prices before anyone signs in. Writing it is administrator-only.
         products.MapGet("/", ListAsync)
             .WithName("ListProducts")
             .WithSummary("Lists active products, ordered by SKU.")
-            .Produces<ProductPage>();
+            .Produces<ProductPage>()
+            .AllowAnonymous();
 
         products.MapGet("/{id:guid}", GetAsync)
             .WithName("GetProduct")
             .WithSummary("Gets a single product by id.")
             .Produces<ProductResponse>()
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .AllowAnonymous();
 
         products.MapPost("/", CreateAsync)
             .WithName("CreateProduct")
             .WithSummary("Creates a product.")
             .Produces<ProductResponse>(StatusCodes.Status201Created)
             .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .RequireAuthorization(ServiceAuthentication.AdminPolicyName);
 
         products.MapPut("/{id:guid}", UpdateAsync)
             .WithName("UpdateProduct")
             .WithSummary("Updates a product's name, description and price. SKU is immutable.")
             .Produces<ProductResponse>()
             .ProducesValidationProblem()
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequireAuthorization(ServiceAuthentication.AdminPolicyName);
 
         products.MapDelete("/{id:guid}", DeleteAsync)
             .WithName("DeleteProduct")
             .WithSummary("Soft-deletes a product by deactivating it.")
             .Produces(StatusCodes.Status204NoContent)
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequireAuthorization(ServiceAuthentication.AdminPolicyName);
 
         return app;
     }

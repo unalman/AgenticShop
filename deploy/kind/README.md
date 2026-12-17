@@ -68,8 +68,23 @@ stays an operator signal.
 the host. `kind-config.yaml` maps host 5081-5083 → node 30081-30083. Each Service is `type: NodePort`, giving
 both cluster DNS and host access.
 
+## Authentication
+
+Every API now requires a bearer token except Catalog reads and the health endpoints. Catalog writes
+and all of Stock need the `admin` group; Ordering placement needs any signed-in user, and an order is
+readable only by its owner (the token's `sub`). The cluster runs Production with the same published
+`local_only_` HS256 key as the Development files — a local convenience, not a real deployment; each
+service logs one startup warning saying so.
+
+Mint a token for manual requests (`http/*.http`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/new-dev-token.ps1 -Admin
+```
+
+`smoke.ps1` mints its own admin token when `-Token` is absent.
+
 ## What this MVP deliberately does not have
 
-No authentication (the APIs are unauthenticated — fine on a throwaway local cluster, **required before any
-off-machine exposure**, i.e. the AWS leg). No ingress controller, no YARP gateway, no mTLS, no TLS. One
-Postgres instance, not three. `AllowedHosts` is still `*`. These are the next Phase 4 steps.
+No ingress controller, no YARP gateway, no mTLS, no TLS. One Postgres instance, not three.
+`AllowedHosts` is still `*`. These are the next Phase 4 steps.

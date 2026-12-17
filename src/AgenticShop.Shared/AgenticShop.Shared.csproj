@@ -34,6 +34,7 @@
       provider rather than Npgsql directly keeps one centrally pinned version in play —
       Directory.Packages.props documents an MSB3277 that a second version once caused.
     -->
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="OpenTelemetry.Exporter.Console" />

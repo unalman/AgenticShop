@@ -145,7 +145,7 @@ public sealed class OrderIdempotencyTests(OrderingApiFixture fixture) : OrderApi
         using (var scope = Fixture.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrderingDbContext>();
-            db.IdempotencyKeys.Add(OrderIdempotencyKey.Create(strandedKey, DateTimeOffset.UtcNow));
+            db.IdempotencyKeys.Add(OrderIdempotencyKey.Create(strandedKey, TestTokens.DefaultSubject, DateTimeOffset.UtcNow));
             await db.SaveChangesAsync();
         }
 
@@ -171,7 +171,7 @@ public sealed class OrderIdempotencyTests(OrderingApiFixture fixture) : OrderApi
         using (var scope = Fixture.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrderingDbContext>();
-            db.IdempotencyKeys.Add(OrderIdempotencyKey.Create(key, DateTimeOffset.UtcNow));
+            db.IdempotencyKeys.Add(OrderIdempotencyKey.Create(key, TestTokens.DefaultSubject, DateTimeOffset.UtcNow));
             await db.SaveChangesAsync();
         }
 

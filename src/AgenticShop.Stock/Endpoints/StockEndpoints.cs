@@ -1,3 +1,4 @@
+using AgenticShop.Shared.Authentication;
 using AgenticShop.Shared.Validation;
 using AgenticShop.Stock.Contracts;
 using AgenticShop.Stock.Data;
@@ -10,9 +11,12 @@ public static class StockEndpoints
 {
     public static IEndpointRouteBuilder MapStockEndpoints(this IEndpointRouteBuilder app)
     {
+        // Every Stock endpoint is administrator-only: inventory is not public, and a customer
+        // reading it would learn stock levels nothing in the storefront needs.
         var stock = app.MapGroup("/api/v1/stock")
             .WithTags("Stock")
-            .AddEndpointFilter<DataAnnotationValidationFilter>();
+            .AddEndpointFilter<DataAnnotationValidationFilter>()
+            .RequireAuthorization(ServiceAuthentication.AdminPolicyName);
 
         stock.MapGet("/{productId:guid}", GetAsync)
             .WithName("GetStock")

@@ -1,5 +1,10 @@
 @host = http://localhost:5081
 
+# Writes need the admin group; reads are public and send no token. Mint one with:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/new-dev-token.ps1 -Admin
+# and paste it below. Never commit a real token.
+@token = PASTE_TOKEN_HERE
+
 # Every response carries an X-Correlation-Id: that request's W3C trace id, and the value its log
 # lines are written under. An inbound X-Correlation-Id is ignored, so the requests below send none —
 # to join a trace you already have, send `traceparent: 00-<32 hex>-<16 hex>-01` instead.
@@ -11,6 +16,7 @@ GET {{host}}/health
 # @name createProduct
 POST {{host}}/api/v1/products
 Content-Type: application/json
+Authorization: Bearer {{token}}
 
 {
   "sku": "ESP-001",
@@ -24,6 +30,7 @@ Content-Type: application/json
 # @name createSecond
 POST {{host}}/api/v1/products
 Content-Type: application/json
+Authorization: Bearer {{token}}
 
 {
   "sku": "GRD-001",
@@ -45,6 +52,7 @@ GET {{host}}/api/v1/products/00000000-0000-0000-0000-000000000000
 ### Update a product (SKU cannot change)
 PUT {{host}}/api/v1/products/00000000-0000-0000-0000-000000000000
 Content-Type: application/json
+Authorization: Bearer {{token}}
 
 {
   "name": "Espresso Machine Pro",
@@ -54,10 +62,12 @@ Content-Type: application/json
 
 ### Soft delete a product (204, then invisible to the default list)
 DELETE {{host}}/api/v1/products/00000000-0000-0000-0000-000000000000
+Authorization: Bearer {{token}}
 
 ### Duplicate SKU -> 409 Conflict with ProblemDetails
 POST {{host}}/api/v1/products
 Content-Type: application/json
+Authorization: Bearer {{token}}
 
 {
   "sku": "ESP-001",
@@ -69,6 +79,7 @@ Content-Type: application/json
 ### Negative price -> 400 ValidationProblemDetails
 POST {{host}}/api/v1/products
 Content-Type: application/json
+Authorization: Bearer {{token}}
 
 {
   "sku": "BAD-001",

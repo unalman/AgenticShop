@@ -401,8 +401,12 @@ finds it is in `docs/KNOWN-ISSUES.md`.
 Dead-letter replay worker (done) · order-timeout worker (done) · read models · consumer-driven
 contract tests · DLQ retention.
 
-**Phase 4 — Platform**
-YARP gateway · Kubernetes · service discovery and mTLS · load and chaos testing.
+**Phase 4 — Platform** *(in progress)*
+Kubernetes: the MVP deploys to a local kind cluster (`deploy/kind`). The AWS leg — ECR and a budget
+alert (`deploy/aws`), VPC/RDS/EKS (`deploy/aws/platform`), the EKS manifests (`deploy/eks`) and
+CloudWatch logging — is **written and committed, not applied**: the platform is destroyed between
+sessions, so nothing is running on AWS right now. YARP gateway · service discovery and mTLS ·
+load and chaos testing stay deferred.
 
 The order is not arbitrary. Retrying without idempotency keys double-reserves stock;
 an outbox without a broker to publish to is dead weight; CQRS without read pressure

@@ -11,6 +11,8 @@ using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
+using System.Net.Http.Headers;
+
 namespace AgenticShop.Stock.IntegrationTests;
 
 /// <summary>
@@ -546,6 +548,11 @@ public sealed class DeadLetterReplayTests(StockMessagingFixture fixture) : IAsyn
             brokerUrl: "amqp://guest:guest@rabbitmq.invalid:5672/");
 
         using var client = factory.CreateClient();
+
+        // Stock's reads are administrator-only now; the token is what lets the probe below reach
+        // the database instead of stopping at the authorization middleware.
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", TestTokens.Mint(admin: true));
 
         // Non-vacuity: "the host still answers" passes just as happily if the worker was never
         // registered, because then nothing ever threw.

@@ -70,10 +70,18 @@ $registry = Read-Output $aws "registry"
 $databaseHost = Read-Output (Join-Path $aws "platform") "database_host"
 $masterSecret = Read-Output (Join-Path $aws "platform") "database_master_secret_arn"
 $region = Read-Output $aws "region"
+$authIssuer = Read-Output $aws "auth_issuer"
+$authClientId = Read-Output $aws "auth_client_id"
 
 Write-Host "`n== 2/7 Namespace, disk type and secrets"
 Publish-Manifest "namespace.yaml"
 Publish-Manifest "storage-class.yaml"
+
+# Cognito lives in deploy/aws, so its issuer and client id survive a platform destroy. They are not
+# secrets, but they are environment-specific, so they come from Terraform outputs rather than a
+# committed manifest. Never a signing key here: the services validate Cognito's RS256 tokens
+# against the issuer's metadata.
+kube create configmap auth-config -n agenticshop "--from-literal=Auth__Issuer=$authIssuer" "--from-literal=Auth__ClientId=$authClientId" --dry-run=client -o yaml | kube apply -f -
 
 # Generated on the first run and kept in the cluster; later runs reuse them.
 $passwords = Get-KubeSecret "database-passwords"

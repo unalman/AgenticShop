@@ -18,6 +18,12 @@ stringData:
   # LOCAL-ONLY published placeholder, identical to .env.example. Host=postgres is the in-cluster
   # Service DNS name, not localhost — inside a pod localhost is the pod itself.
   ConnectionStrings__Catalog: "Host=postgres;Port=5432;Database=agenticshop_catalog;Username=catalog_svc;Password=local_only_catalog"
+  # LOCAL-ONLY published placeholders — the same values as appsettings.Development.json, so one
+  # HS256 token from scripts/new-dev-token.ps1 works against the cluster too. kind runs Production,
+  # so the service logs the one startup warning that a symmetric key is not a real deployment.
+  Auth__Issuer: "https://agenticshop.local"
+  Auth__ClientId: "agenticshop-local"
+  Auth__SigningKey: "local_only_dev_signing_key_0123456789abcdef"
 ---
 apiVersion: batch/v1
 kind: Job

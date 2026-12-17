@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using AgenticShop.Catalog.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,6 +30,12 @@ public sealed class CatalogApiFixture : IAsyncLifetime
     public HttpClient Client { get; private set; } = null!;
 
     /// <summary>
+    /// A client with no default Authorization header, for the tests that prove what an anonymous
+    /// or differently-authenticated caller receives.
+    /// </summary>
+    public HttpClient CreateClient() => _factory!.CreateClient();
+
+    /// <summary>
     /// Exposes the host's services so a test can open independent units of work against
     /// the same database — which is what an optimistic-concurrency conflict needs.
     /// </summary>
@@ -40,6 +47,12 @@ public sealed class CatalogApiFixture : IAsyncLifetime
 
         _factory = new CatalogApiFactory(_postgres.GetConnectionString());
         Client = _factory.CreateClient();
+
+        // Writing products is administrator-only now, and most tests here write. The default
+        // client carries a real admin token; tests that prove rejection mint their own or create
+        // a bare client.
+        Client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", TestTokens.Mint(admin: true));
     }
 
     /// <summary>

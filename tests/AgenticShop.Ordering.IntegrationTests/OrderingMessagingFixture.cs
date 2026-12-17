@@ -17,6 +17,8 @@ using Testcontainers.PostgreSql;
 // has to use the namespace, and the two disagreeing is not a typo to "fix" in either direction.
 using Testcontainers.RabbitMq;
 
+using System.Net.Http.Headers;
+
 namespace AgenticShop.Ordering.IntegrationTests;
 
 /// <summary>
@@ -125,6 +127,11 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
             brokerUrl: BrokerUrl);
 
         Client = _factory.CreateClient();
+
+        // A signed-in customer, matching the subject SeedPendingOrderAsync writes, so an HTTP read
+        // of a seeded order finds it.
+        Client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", TestTokens.Mint());
 
         await DeclareOutcomeTopologyAsync();
     }
@@ -287,6 +294,7 @@ public sealed class OrderingMessagingFixture : IAsyncLifetime
 
         var order = Order.Create(
             orderId,
+            TestTokens.DefaultSubject,
             "USD",
             [OrderLine.Create(orderId, productId, "Seeded Widget", unitPrice, quantity)]);
 

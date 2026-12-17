@@ -42,6 +42,13 @@ public class Order
     public const int CurrencyLength = 3;
 
     /// <summary>
+    /// Room for a Cognito <c>sub</c> (a GUID) with headroom, while bounding how much of an
+    /// identifier reaches the column. Referenced by <see cref="OrderIdempotencyKey"/> too, so the
+    /// two customer columns cannot drift apart.
+    /// </summary>
+    public const int CustomerIdMaxLength = 128;
+
+    /// <summary>
     /// The largest total that fits <c>numeric(18, 2)</c>. Checked in the domain rather than left
     /// to PostgreSQL, because a database <c>22003</c> would report the failure as a bad value
     /// without saying which order caused it.
@@ -60,6 +67,14 @@ public class Order
     }
 
     public Guid Id { get; private set; }
+
+    /// <summary>
+    /// The owner: the authenticated caller's <c>sub</c> claim, set once at creation. Deliberately
+    /// absent from <c>OrderResponse</c> and from every event — the customer is an HTTP concern,
+    /// and Stock has no use for it. <c>GET /orders/{id}</c> filters on it beside the id, so
+    /// another customer's order answers 404 rather than 403 and its existence is not revealed.
+    /// </summary>
+    public string CustomerId { get; private set; } = string.Empty;
 
     /// <summary>
     /// The public reference. Immutable, and unique in the schema: a collision is a 23505 that the
@@ -121,12 +136,15 @@ public class Order
     /// <summary>Derived from <see cref="Status"/>; not a column.</summary>
     public bool IsTerminal => Status != OrderStatus.Pending;
 
-    public static Order Create(Guid id, string currency, IReadOnlyList<OrderLine> lines)
+    public static Order Create(Guid id, string customerId, string currency, IReadOnlyList<OrderLine> lines)
     {
         if (id == Guid.Empty)
         {
             throw new ArgumentException("Order id is required.", nameof(id));
         }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(customerId);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(customerId.Length, CustomerIdMaxLength, nameof(customerId));
 
         ArgumentException.ThrowIfNullOrWhiteSpace(currency);
         ArgumentNullException.ThrowIfNull(lines);
@@ -172,6 +190,7 @@ public class Order
         var order = new Order
         {
             Id = id,
+            CustomerId = customerId,
             OrderNumber = NewOrderNumber(id, placedAtUtc),
             Status = OrderStatus.Pending,
             Currency = normalizedCurrency,

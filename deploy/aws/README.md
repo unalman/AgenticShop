@@ -1,10 +1,12 @@
-# AgenticShop on AWS — step 1: budget alert and image registry
+# AgenticShop on AWS — step 1: budget alert, image registry and identity
 
 The first increment of Phase 4's AWS leg, in Terraform. It creates nothing that runs: one monthly
-budget with e-mail alerts, and six private ECR repositories (an API image and a migration image per
-service). VPC, RDS and EKS come later.
+budget with e-mail alerts, six private ECR repositories (an API image and a migration image per
+service), and the Cognito user pool that issues the tokens the services validate. VPC, RDS and EKS
+come later.
 
-Nothing here is reachable from the internet. That matters because the APIs still have no authentication.
+Nothing here is reachable from the internet. The APIs now require bearer tokens (Task 2), but they
+are still not published — authentication is not a reason to expose them.
 
 | File | What it holds |
 |---|---|
@@ -12,7 +14,8 @@ Nothing here is reachable from the internet. That matters because the APIs still
 | `variables.tf` | Inputs, with validation |
 | `budget.tf` | The monthly budget and its three alerts |
 | `ecr.tf` | The repositories and their clean-up policy |
-| `outputs.tf` | Values needed for pushing images |
+| `cognito.tf` | The user pool, its app client and the `admin` group |
+| `outputs.tf` | Values needed for pushing images and configuring auth |
 
 All commands are PowerShell, run from `deploy/aws`.
 
@@ -25,7 +28,7 @@ winget install --id Hashicorp.Terraform --exact
 ```
 
 In the AWS console, enable MFA on the root user, then create an IAM user with MFA for daily work and stop
-using root. That user needs permission to manage Budgets and ECR, plus the AWS managed policy
+using root. That user needs permission to manage Budgets, ECR and Cognito, plus the AWS managed policy
 `SignInLocalDevelopmentAccess` for `aws login`. Do not create an access key.
 
 Create your variables file and put your own e-mail address in it. It is gitignored:
@@ -58,8 +61,8 @@ terraform apply step1.tfplan
 ```
 
 - `init` downloads the AWS provider and writes `.terraform.lock.hcl`, which **is** committed.
-- `plan` changes nothing. On a new account expect **13 to add, 0 to change, 0 to destroy**: one budget,
-  six repositories, six lifecycle policies.
+- `plan` changes nothing. On a new account expect **16 to add, 0 to change, 0 to destroy**: one budget,
+  six repositories, six lifecycle policies, and three Cognito resources (pool, client, `admin` group).
 - `apply` runs exactly the saved plan, without a further prompt.
 
 ## 4. Push an image
@@ -91,15 +94,34 @@ Two Windows problems shape the login, both measured here:
 `--provenance=false` pushes one plain image instead of an index plus untagged attestation manifests. Tags
 are immutable, so pushing a different build under the same tag is rejected.
 
-## 5. Tear down
+## 5. Cognito users
+
+The pool allows **admin-created users only** — there is no public sign-up. No users live in Terraform:
+their passwords would end up in the state file. Create one in the console (Cognito → user pools →
+`agenticshop` → Users) or with the CLI, then add it to the `admin` group if it should write Catalog and
+Stock:
+
+```powershell
+$pool = terraform output -raw user_pool_id
+aws cognito-idp admin-create-user --user-pool-id $pool --username you@example.com --region eu-central-1
+aws cognito-idp admin-add-user-to-group --user-pool-id $pool --username you@example.com --group-name admin --region eu-central-1
+```
+
+The app client has no secret and allows SRP, refresh and admin-user-password flows;
+`ALLOW_USER_PASSWORD_AUTH` is deliberately off. `deploy/eks/smoke.ps1` creates and deletes its own
+temporary user through these same admin APIs. The services need only the issuer and client id
+(`auth_issuer`, `auth_client_id` outputs) — never a password or a signing key.
+
+## 6. Tear down
 
 ```powershell
 terraform destroy
 ```
 
-This deletes the repositories **and every image in them**, and the budget alert too. Images can be
-rebuilt from Git. To keep the alert while other things still run, leave this step in place: empty
-repositories store nothing.
+This deletes the repositories **and every image in them**, the budget alert, and the Cognito pool
+**with every user in it**. Images can be rebuilt from Git; users cannot. To keep the alert or the
+users while other things still run, leave this step in place: empty repositories store nothing, and
+an unused pool costs nothing.
 
 ## Why it is built this way
 

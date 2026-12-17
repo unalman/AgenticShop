@@ -10,6 +10,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using RabbitMQ.Client;
 
+using System.Net.Http.Headers;
+
 namespace AgenticShop.Ordering.IntegrationTests;
 
 /// <summary>
@@ -562,6 +564,11 @@ public sealed class DeadLetterReplayTests(OrderingMessagingFixture fixture) : IA
             brokerUrl: "amqp://guest:guest@rabbitmq.invalid:5672/");
 
         using var client = factory.CreateClient();
+
+        // Reading an order needs a signed-in user now; the token is what lets the probe below
+        // reach the database instead of stopping at the authorization middleware.
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", TestTokens.Mint());
 
         // Non-vacuity: "the host still answers" passes just as happily if the worker was never
         // registered, because then nothing ever threw.

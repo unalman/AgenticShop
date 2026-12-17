@@ -27,6 +27,7 @@ public class OrderReofferTests
 
     private static Order NewPendingOrder() => Order.Create(
         OrderId,
+        "test-customer",
         "USD",
         [OrderLine.Create(OrderId, Guid.NewGuid(), "Widget", 10.00m, 1)]);
 

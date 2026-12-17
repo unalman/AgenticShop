@@ -39,6 +39,21 @@ spec:
                 secretKeyRef:
                   name: stock-secret
                   key: RabbitMq__Url
+            - name: Auth__Issuer
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: Auth__Issuer
+            - name: Auth__ClientId
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: Auth__ClientId
+            - name: Auth__SigningKey
+              valueFrom:
+                secretKeyRef:
+                  name: stock-secret
+                  key: Auth__SigningKey
           startupProbe:
             httpGet:
               path: /health

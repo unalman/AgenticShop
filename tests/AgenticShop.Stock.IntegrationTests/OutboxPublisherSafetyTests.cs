@@ -4,6 +4,8 @@ using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
+using System.Net.Http.Headers;
+
 namespace AgenticShop.Stock.IntegrationTests;
 
 /// <summary>
@@ -50,6 +52,11 @@ public sealed class OutboxPublisherSafetyTests(StockMessagingFixture fixture) : 
             brokerUrl: "amqp://guest:guest@rabbitmq.invalid:5672/");
 
         using var client = factory.CreateClient();
+
+        // Stock's reads are administrator-only now; the token is what lets the probe below reach
+        // the database instead of stopping at the authorization middleware.
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", TestTokens.Mint(admin: true));
 
         // Non-vacuity, and the assertion that makes the rest of this test mean something. "The host
         // still answers" passes just as happily if the publisher was never registered, because then

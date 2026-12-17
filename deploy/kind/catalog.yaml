@@ -46,6 +46,21 @@ spec:
                 secretKeyRef:
                   name: catalog-secret
                   key: ConnectionStrings__Catalog
+            - name: Auth__Issuer
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-secret
+                  key: Auth__Issuer
+            - name: Auth__ClientId
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-secret
+                  key: Auth__ClientId
+            - name: Auth__SigningKey
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-secret
+                  key: Auth__SigningKey
           startupProbe:
             httpGet:
               path: /health

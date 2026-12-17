@@ -34,7 +34,7 @@ public class ContractSchemaAlignmentTests
     {
         var id = Guid.NewGuid();
 
-        return Order.Create(id, "USD", [OrderLine.Create(id, Guid.NewGuid(), "Widget", 10.00m, 1)]);
+        return Order.Create(id, "test-customer", "USD", [OrderLine.Create(id, Guid.NewGuid(), "Widget", 10.00m, 1)]);
     }
 
     [Fact]

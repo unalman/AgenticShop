@@ -52,6 +52,14 @@ public sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
 
         builder.HasKey(o => o.Id);
 
+        // The owner's sub. No database default: the migration backfills existing rows with
+        // 'legacy-unowned' and then drops the default, so every row written afterwards carries a
+        // real customer — a default here would let an INSERT that forgot the column silently
+        // create an unowned order.
+        builder.Property(o => o.CustomerId)
+            .HasMaxLength(Order.CustomerIdMaxLength)
+            .IsRequired();
+
         builder.Property(o => o.OrderNumber)
             .HasMaxLength(Order.OrderNumberMaxLength)
             .IsRequired();

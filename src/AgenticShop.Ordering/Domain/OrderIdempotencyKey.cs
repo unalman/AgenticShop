@@ -42,6 +42,13 @@ public class OrderIdempotencyKey
 
     public string Key { get; private set; } = null!;
 
+    /// <summary>
+    /// The customer the key belongs to. Part of the primary key beside <see cref="Key"/>, because
+    /// the key alone would let a second customer sending the same text be shown the first
+    /// customer's order. Two customers may use the same key and each get their own order.
+    /// </summary>
+    public string CustomerId { get; private set; } = null!;
+
     /// <summary>Null until the placement completes. Null means the claim is still open.</summary>
     public Guid? OrderId { get; private set; }
 
@@ -63,11 +70,14 @@ public class OrderIdempotencyKey
     /// </summary>
     public bool IsCompleted => OrderId is not null;
 
-    public static OrderIdempotencyKey Create(string key, DateTimeOffset createdAtUtc)
+    public static OrderIdempotencyKey Create(string key, string customerId, DateTimeOffset createdAtUtc)
     {
         // Guards run before any mutation, so a rejected key leaves nothing behind.
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(key.Length, MaxKeyLength, nameof(key));
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(customerId);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(customerId.Length, Order.CustomerIdMaxLength, nameof(customerId));
 
         // The key is untrusted and ends up in a primary key column and in log lines, so it is held
         // to the same character set as an inbound correlation id: no control characters, no
@@ -82,6 +92,7 @@ public class OrderIdempotencyKey
         return new OrderIdempotencyKey
         {
             Key = key,
+            CustomerId = customerId,
             CreatedAtUtc = createdAtUtc
         };
     }

@@ -4,6 +4,7 @@ using AgenticShop.Ordering.Endpoints;
 using AgenticShop.Ordering.Errors;
 using AgenticShop.Ordering.Health;
 using AgenticShop.Ordering.Messaging;
+using AgenticShop.Shared.Authentication;
 using AgenticShop.Shared.Health;
 using AgenticShop.Shared.Logging;
 using AgenticShop.Shared.Middleware;
@@ -90,6 +91,10 @@ builder.Services.AddHostedService<OrderTimeoutWorker>();
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<OrderingExceptionHandler>();
 
+// JWT bearer with a deny-by-default fallback policy: placement needs a signed-in user, and the
+// order's owner is the token's sub. The Cognito traps are specified once in Shared.
+builder.Services.AddServiceAuthentication(builder.Configuration);
+
 // Two endpoints, deliberately, and the difference is the whole design.
 //
 // /health is liveness: the database this service owns and nothing else. A downstream outage must not
@@ -162,6 +167,9 @@ DeadLetterReplay.RequireReplaySettings(app.Configuration);
 // all three keys are validated here rather than defaulted.
 OrderTimeoutWorker.RequireOrderTimeoutSettings(app.Configuration);
 
+ServiceAuthentication.RequireAuthSettings(
+    app.Configuration, app.Environment, app.Services.GetRequiredService<ILoggerFactory>());
+
 // Correlation id first so failures raised by later middleware still carry it. The middleware also
 // makes the id ambient for every log line of the request, which is why it has to be out here — and
 // out here it also wraps the resilience pipeline, so a retry is logged against the request that
@@ -176,18 +184,25 @@ app.UseSerilogRequestLogging(options => options.GetLevel = ServiceLogging.Reques
 
 app.UseExceptionHandler();
 
+// After correlation, request logging and the exception handler, before the endpoints: the
+// framework otherwise inserts them first, and a rejected request would lose its correlation id.
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.MapHealthChecks(
     HealthEndpoint.Path,
-    HealthEndpoint.Liveness(app.Environment.IsDevelopment()));
+    HealthEndpoint.Liveness(app.Environment.IsDevelopment()))
+    .AllowAnonymous();
 
 app.MapHealthChecks(
     HealthEndpoint.ReadyPath,
-    HealthEndpoint.Ready(app.Environment.IsDevelopment()));
+    HealthEndpoint.Ready(app.Environment.IsDevelopment()))
+    .AllowAnonymous();
 
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
-    app.MapScalarApiReference();
+    app.MapOpenApi().AllowAnonymous();
+    app.MapScalarApiReference().AllowAnonymous();
 
     using var scope = app.Services.CreateScope();
     await scope.ServiceProvider

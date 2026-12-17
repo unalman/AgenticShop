@@ -409,6 +409,15 @@ Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
   (`deploy/aws/platform/logging.tf`). Verified locally (Production container run, Fluent Bit over a
   crafted log file, `terraform plan`); nothing has run on AWS yet. See `DECISIONS.md` → "Fluent Bit
   alone, and JSON outside Development"
+- Authentication and order ownership (Task 2): **code written 2026-12-17, not applied** — Cognito
+  (`deploy/aws/cognito.tf`), JWT bearer configured once in `AgenticShop.Shared/Authentication`,
+  deny-by-default with an admin group; Catalog reads public / writes admin, Stock entirely admin,
+  Ordering placement any signed-in user with the order owned by the token's `sub` (another
+  customer's order → 404). Idempotency key per-customer: PK `(customer_id, key)`, migration
+  `AddCustomerOwnership`. Local/kind/tests use a symmetric HS256 `local_only_` key; scripts and
+  smokes mint or fetch tokens. Verified locally (642 tests); Cognito and the new images have not
+  been applied/pushed. See `DECISIONS.md` → "Authentication: Cognito, JWT bearer in Shared, and the
+  customer on the order", Ordering **O25**
 - YARP API gateway as the single entry point — deferred behind the base deploy
 - Service discovery and mTLS — deferred
 - k6 load testing; failure and chaos injection — deferred

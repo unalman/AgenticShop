@@ -50,6 +50,21 @@ spec:
                   key: RabbitMq__Url
             - name: Services__Catalog__BaseUrl
               value: "http://catalog:8080"
+            - name: Auth__Issuer
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: Auth__Issuer
+            - name: Auth__ClientId
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: Auth__ClientId
+            - name: Auth__SigningKey
+              valueFrom:
+                secretKeyRef:
+                  name: ordering-secret
+                  key: Auth__SigningKey
           startupProbe:
             httpGet:
               path: /health

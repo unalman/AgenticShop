@@ -59,6 +59,7 @@ public sealed class OrderPlacer(
     public async Task<Order> PlaceAsync(
         CreateOrderRequest request,
         string idempotencyKey,
+        string customerId,
         CancellationToken cancellationToken)
     {
         var wanted = CombineLines(request.Lines);
@@ -77,7 +78,7 @@ public sealed class OrderPlacer(
                 line.Quantity))
             .ToList();
 
-        var order = Order.Create(orderId, resolved[0].Product.Currency, lines);
+        var order = Order.Create(orderId, customerId, resolved[0].Product.Currency, lines);
 
         // Claimed after Resolve and before the write, and that placement is still the whole design.
         // Resolve is pure reads, so a bad basket — an unorderable product, a mixed currency — fails
@@ -85,7 +86,7 @@ public sealed class OrderPlacer(
         // request. The write is now the first side effect, so the claim has to be committed before it:
         // a duplicate arriving mid-placement must find the row and be refused rather than placing
         // alongside us.
-        var claim = await ClaimAsync(idempotencyKey);
+        var claim = await ClaimAsync(idempotencyKey, customerId);
 
         return await WriteAsync(order, claim);
     }
@@ -100,9 +101,9 @@ public sealed class OrderPlacer(
     /// the cancellation. A stranded claim still fails closed: it blocks one key and can never cause a
     /// second placement.
     /// </remarks>
-    private async Task<OrderIdempotencyKey> ClaimAsync(string idempotencyKey)
+    private async Task<OrderIdempotencyKey> ClaimAsync(string idempotencyKey, string customerId)
     {
-        var claim = OrderIdempotencyKey.Create(idempotencyKey, DateTimeOffset.UtcNow);
+        var claim = OrderIdempotencyKey.Create(idempotencyKey, customerId, DateTimeOffset.UtcNow);
 
         db.IdempotencyKeys.Add(claim);
 

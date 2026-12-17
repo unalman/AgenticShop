@@ -11,10 +11,12 @@ public class OrderIdempotencyKeyTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 3, 12, 0, 0, TimeSpan.Zero);
 
+    private const string CustomerId = "test-customer";
+
     [Fact]
     public void Create_StoresTheKeyAndStartsUncompleted()
     {
-        var key = OrderIdempotencyKey.Create("basket-4711", Now);
+        var key = OrderIdempotencyKey.Create("basket-4711", CustomerId, Now);
 
         key.Key.Should().Be("basket-4711");
         key.CreatedAtUtc.Should().Be(Now);
@@ -29,7 +31,7 @@ public class OrderIdempotencyKeyTests
     [InlineData("   ")]
     public void Create_RejectsAMissingKey(string? key)
     {
-        var act = () => OrderIdempotencyKey.Create(key!, Now);
+        var act = () => OrderIdempotencyKey.Create(key!, CustomerId, Now);
 
         act.Should().Throw<ArgumentException>();
     }
@@ -39,7 +41,7 @@ public class OrderIdempotencyKeyTests
     {
         var key = new string('a', OrderIdempotencyKey.MaxKeyLength);
 
-        OrderIdempotencyKey.Create(key, Now).Key.Should().Be(key);
+        OrderIdempotencyKey.Create(key, CustomerId, Now).Key.Should().Be(key);
     }
 
     [Fact]
@@ -47,7 +49,7 @@ public class OrderIdempotencyKeyTests
     {
         var key = new string('a', OrderIdempotencyKey.MaxKeyLength + 1);
 
-        var act = () => OrderIdempotencyKey.Create(key, Now);
+        var act = () => OrderIdempotencyKey.Create(key, CustomerId, Now);
 
         // The column is varchar(MaxKeyLength), so this guard is what keeps an over-long key from
         // reaching PostgreSQL and arriving as a 22001 the caller would see as a generic 400.
@@ -65,7 +67,7 @@ public class OrderIdempotencyKeyTests
     [InlineData("emoji-🎉")]
     public void Create_RejectsCharactersThatCouldReshapeALogLineOrHeader(string key)
     {
-        var act = () => OrderIdempotencyKey.Create(key, Now);
+        var act = () => OrderIdempotencyKey.Create(key, CustomerId, Now);
 
         act.Should().Throw<ArgumentException>();
     }
@@ -78,13 +80,44 @@ public class OrderIdempotencyKeyTests
     [InlineData("a")]
     public void Create_AcceptsTheShapesCallersActuallyUse(string key)
     {
-        OrderIdempotencyKey.Create(key, Now).Key.Should().Be(key);
+        OrderIdempotencyKey.Create(key, CustomerId, Now).Key.Should().Be(key);
+    }
+
+    [Fact]
+    public void Create_StoresTheCustomerIdBesideTheKey()
+    {
+        // The customer is half the identity: the same key text from two customers is two claims,
+        // not one shared order.
+        var key = OrderIdempotencyKey.Create("basket-4711", CustomerId, Now);
+
+        key.CustomerId.Should().Be(CustomerId);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Create_RejectsAMissingCustomerId(string? customerId)
+    {
+        var act = () => OrderIdempotencyKey.Create("basket-4711", customerId!, Now);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void Create_RejectsACustomerIdTooLongForTheColumn()
+    {
+        var customerId = new string('c', Order.CustomerIdMaxLength + 1);
+
+        var act = () => OrderIdempotencyKey.Create("basket-4711", customerId, Now);
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
     }
 
     [Fact]
     public void Complete_RecordsTheOrderAndTheStatusTheCallerWasGiven()
     {
-        var key = OrderIdempotencyKey.Create("basket-4711", Now);
+        var key = OrderIdempotencyKey.Create("basket-4711", CustomerId, Now);
         var orderId = Guid.NewGuid();
 
         key.Complete(orderId, 201);
@@ -98,7 +131,7 @@ public class OrderIdempotencyKeyTests
     [Fact]
     public void Complete_Twice_Throws()
     {
-        var key = OrderIdempotencyKey.Create("basket-4711", Now);
+        var key = OrderIdempotencyKey.Create("basket-4711", CustomerId, Now);
         key.Complete(Guid.NewGuid(), 201);
 
         var act = () => key.Complete(Guid.NewGuid(), 502);
@@ -114,7 +147,7 @@ public class OrderIdempotencyKeyTests
     [Fact]
     public void Complete_RejectsAnEmptyOrderId()
     {
-        var key = OrderIdempotencyKey.Create("basket-4711", Now);
+        var key = OrderIdempotencyKey.Create("basket-4711", CustomerId, Now);
 
         var act = () => key.Complete(Guid.Empty, 201);
 
@@ -129,7 +162,7 @@ public class OrderIdempotencyKeyTests
     [InlineData(-1)]
     public void Complete_RejectsAStatusThatIsNotAnHttpStatus(int statusCode)
     {
-        var key = OrderIdempotencyKey.Create("basket-4711", Now);
+        var key = OrderIdempotencyKey.Create("basket-4711", CustomerId, Now);
 
         var act = () => key.Complete(Guid.NewGuid(), statusCode);
 

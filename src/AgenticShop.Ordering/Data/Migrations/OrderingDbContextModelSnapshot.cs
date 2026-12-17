@@ -16,7 +16,7 @@ partial class OrderingDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261202140533_AddOrderReofferCount";
+    public override string LastMigrationId => "20261217181459_AddCustomerOwnership";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -67,6 +67,12 @@ partial class OrderingDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(3)
                     .HasColumnType("character varying(3)")
                     .HasColumnName("currency");
+
+                b.Property<string>("CustomerId")
+                    .IsRequired()
+                    .HasMaxLength(128)
+                    .HasColumnType("character varying(128)")
+                    .HasColumnName("customer_id");
 
                 b.Property<string>("OrderNumber")
                     .IsRequired()
@@ -124,6 +130,11 @@ partial class OrderingDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("AgenticShop.Ordering.Domain.OrderIdempotencyKey", b =>
             {
+                b.Property<string>("CustomerId")
+                    .HasMaxLength(128)
+                    .HasColumnType("character varying(128)")
+                    .HasColumnName("customer_id");
+
                 b.Property<string>("Key")
                     .HasMaxLength(64)
                     .HasColumnType("character varying(64)")
@@ -147,7 +158,7 @@ partial class OrderingDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("xid")
                     .HasColumnName("xmin");
 
-                b.HasKey("Key")
+                b.HasKey("CustomerId", "Key")
                     .HasName("pk_order_idempotency_keys");
 
                 b.ToTable("order_idempotency_keys");

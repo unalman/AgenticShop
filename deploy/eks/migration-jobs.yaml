@@ -1,6 +1,9 @@
 # One Job per service, applying its EF Core migrations once. They must finish before the services start:
 # the services run as Production, where nothing migrates at startup.
 # Startup validation also runs inside the bundle, which is why a migration is given the broker URL.
+# Auth values are NOT needed here (measured): RequireAuthSettings runs after Build(), which EF's
+# design-time host intercepts, so the bundle starts without them — unlike the connection string,
+# whose validation fires during service registration.
 # REGISTRY and TAG are filled in by deploy.ps1.
 apiVersion: batch/v1
 kind: Job

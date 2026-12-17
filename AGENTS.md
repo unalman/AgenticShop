@@ -27,9 +27,9 @@ outbound calls, and the one that forced the conventions to be re-derived rather 
 correlation middleware, `IRequestContract`, the logging, tracing and health-response configuration
 and the exception-handler skeleton.
 
-Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **575 pass**
-(Shared 45 unit; Catalog 68 unit + 46 integration; Stock 94 unit + 60 integration; Ordering 166 unit
-+ 96 integration). Database isolation verified 22/22.
+Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **642 pass**
+(Shared 61 unit; Catalog 69 unit + 57 integration; Stock 95 unit + 71 integration; Ordering 178 unit
++ 111 integration). Database isolation verified 22/22.
 
 ## 2. Service boundaries
 
@@ -214,8 +214,7 @@ each deferral, including the few with no assigned phase: `docs/DECISIONS.md`.
 
 **Still deferred — do not add:**
 
-**Authentication / authorization · API gateway (YARP) ·
-CQRS · DDD tactical patterns · event sourcing.**
+**API gateway (YARP) · CQRS · DDD tactical patterns · event sourcing.**
 
 Also do not add at this size: a cache (Redis or otherwise), repository or service layers, an
 `Application` layer, a mediator, `Result<T>` monads, a mapping framework, domain-event plumbing,
@@ -264,6 +263,20 @@ Production, where §4.4's Development-only `MigrateAsync` does not apply, so the
 explicitly. **Terraform** — in `deploy/aws/`, for AWS resources only; Kubernetes objects stay in
 `kubectl` manifests. Never commit its state or `terraform.tfvars`, and never `apply` or `destroy` without
 being asked. YARP, mTLS, service discovery and load/chaos testing stay deferred behind it.
+
+**Now permitted, because the owner lifted it for Task 2 (2026-12-17): authentication / authorization.**
+Cognito issues tokens; JWT bearer is configured once in `AgenticShop.Shared/Authentication`
+(`ServiceAuthentication`), deny-by-default fallback policy, admin = Cognito group `admin`. Catalog reads
+are public and writes admin; Stock is entirely admin; Ordering placement needs any signed-in user and
+the order's owner is the token's `sub` — someone else's order answers **404, not 403**. The idempotency
+key is per-customer: PK `(customer_id, key)`, constraint name unchanged. The traps that fail silently:
+Cognito access tokens have **no `aud`**, so `client_id` + `token_use=access` are checked after
+validation; `MapInboundClaims=false` or `sub` arrives renamed; the role claim is `cognito:groups`;
+`UseAuthentication`/`UseAuthorization` go **after** correlation, request logging and the exception
+handler, or a 401 loses its correlation id. Local/kind/tests use a symmetric HS256 `local_only_` key
+(Development files only — a unit test per service pins that); a real deployment validates RS256 against
+the issuer metadata. Full reasoning: `docs/DECISIONS.md` → "Authentication: Cognito, JWT bearer in
+Shared, and the customer on the order"; Ordering **O25**.
 
 Three of those carry a rule that is easy to get wrong, and only one of them is fully test-guarded.
 **A health check that calls another service must carry the `ready` tag**, or it lands on `/health` and

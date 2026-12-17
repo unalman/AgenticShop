@@ -1,6 +1,8 @@
 # Stock: quantities. Receives order events from RabbitMQ.
-# ClusterIP: reachable only inside the cluster. The APIs have no authentication, so nothing here is exposed
-# to the internet. Use kubectl port-forward to reach it from a laptop. REGISTRY and TAG: see deploy.ps1.
+# ClusterIP: reachable only inside the cluster. Nothing here is exposed to the internet; use
+# kubectl port-forward to reach it from a laptop. Every endpoint needs the admin group.
+# REGISTRY and TAG: see deploy.ps1. Auth__Issuer/Auth__ClientId come from the auth-config ConfigMap
+# that deploy.ps1 fills from Terraform outputs — never a signing key.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -38,6 +40,16 @@ spec:
                 secretKeyRef:
                   name: stock-secret
                   key: RabbitMq__Url
+            - name: Auth__Issuer
+              valueFrom:
+                configMapKeyRef:
+                  name: auth-config
+                  key: Auth__Issuer
+            - name: Auth__ClientId
+              valueFrom:
+                configMapKeyRef:
+                  name: auth-config
+                  key: Auth__ClientId
           startupProbe:
             httpGet:
               path: /health

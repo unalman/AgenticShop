@@ -12,3 +12,18 @@ output "repository_urls" {
   description = "Image name to repository URL."
   value       = { for name, repository in aws_ecr_repository.this : name => repository.repository_url }
 }
+
+output "auth_issuer" {
+  description = "Cognito issuer URL — Auth:Issuer for the services."
+  value       = "https://cognito-idp.${var.region}.amazonaws.com/${aws_cognito_user_pool.main.id}"
+}
+
+output "auth_client_id" {
+  description = "App client id — Auth:ClientId for the services."
+  value       = aws_cognito_user_pool_client.main.id
+}
+
+output "user_pool_id" {
+  description = "The user pool id, for admin API calls (create user, add to group)."
+  value       = aws_cognito_user_pool.main.id
+}

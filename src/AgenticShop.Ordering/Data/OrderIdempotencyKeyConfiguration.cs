@@ -17,14 +17,21 @@ public sealed class OrderIdempotencyKeyConfiguration : IEntityTypeConfiguration<
     {
         builder.ToTable("order_idempotency_keys");
 
-        // The key is the identity. There is no surrogate id, because the whole point of the row is
-        // that a given key resolves to at most one order — a unique index on a separate primary key
-        // would express the same thing less directly.
-        builder.HasKey(k => k.Key)
+        // The identity is the customer and the key together. There is no surrogate id, because the
+        // whole point of the row is that a given customer's key resolves to at most one order — and
+        // the customer is part of that identity, or a second customer sending the same key text
+        // would be shown the first customer's order. The constraint name is unchanged: the handler
+        // branches on it, and a lost race is still "already in use".
+        builder.HasKey(k => new { k.CustomerId, k.Key })
             .HasName(PrimaryKeyName);
 
         builder.Property(k => k.Key)
             .HasMaxLength(OrderIdempotencyKey.MaxKeyLength)
+            .ValueGeneratedNever();
+
+        builder.Property(k => k.CustomerId)
+            .HasMaxLength(Order.CustomerIdMaxLength)
+            .IsRequired()
             .ValueGeneratedNever();
 
         // Nullable on purpose: null is the "claimed but not completed" state, and it is load-bearing

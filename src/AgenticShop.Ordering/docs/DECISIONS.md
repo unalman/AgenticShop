@@ -969,6 +969,41 @@ After `MaxReoffers` an unanswerable order stays `Pending` for an operator, finda
 full suite **570 passing**, build 0 errors 0 warnings; `dotnet ef migrations has-pending-model-changes`
 reports no drift. `ContractSchemaAlignmentTests` unaffected by the new column.
 
+## O25 · The customer on the order, and the idempotency key that belongs to them — **added 2026-12-17, Task 2**
+
+**Context.** The owner lifted the authentication deferral (`docs/tasks/02-authentication.md`). Cognito
+issues tokens; JWT bearer is configured once in Shared (`ServiceAuthentication`). Ordering's part: an
+order needs an owner, and the idempotency key — whose whole job is "the same request twice places
+once" — must not become a channel between customers.
+
+**Decision.** `Order.CustomerId` is the token's `sub`, set once in `Order.Create` and guarded like
+every other argument (required, ≤ `CustomerIdMaxLength` = 128). The endpoint reads it from
+`ClaimsPrincipal`, never from the body; a valid token with no `sub` is 401. `GET /orders/{id}` filters
+on id **and** customer in one query: another customer's order answers **404, not 403** — a 403 would
+confirm the order exists, which is exactly what ownership hides.
+
+`OrderIdempotencyKey` gains `CustomerId`, and the primary key becomes `(customer_id, key)` under the
+**unchanged** name `pk_order_idempotency_keys` — the handler branches on that name, and renaming it
+would silently turn a lost race into a generic conflict. The replay lookup and the claim both carry
+the customer: the same key text from two customers is two claims and two orders; the same customer
+repeating their key still replays their own order. The parallel same-key guarantee is untouched —
+the race is now per `(customer, key)`, which is the same race with a narrower scope.
+
+**Migration `AddCustomerOwnership`.** Both columns arrive nullable with a `legacy-unowned` default
+that backfills existing rows, are tightened to NOT NULL, and the default is dropped in the same
+migration — the database has no default afterwards, and the model declares none. An INSERT that
+forgot the column fails rather than silently writing an unowned row. The PK is dropped and re-added;
+no row is lost, because `(legacy-unowned, key)` is unique wherever `(key)` was. A test seeds rows at
+the previous migration and proves they survive with the sentinel.
+
+**What the customer does not reach.** `OrderResponse` carries no `CustomerId`, and neither does
+`OrderPlaced` or any outcome: Stock has no use for it, and echoing it would hand the identifier to
+anyone who could guess an order id. The RabbitMQ contracts are byte-identical to before.
+
+**Verified.** Ordering 178 unit + 111 integration; full suite **642 passing**, build 0 errors 0
+warnings; no model drift. Ownership tests cover the 404, the two-customer key, the missing `sub`, and
+the migration's row preservation.
+
 ## Not in the approval list, decided during implementation
 
 - **Refusals are values and faults are exceptions** in both clients, so the placement path never has

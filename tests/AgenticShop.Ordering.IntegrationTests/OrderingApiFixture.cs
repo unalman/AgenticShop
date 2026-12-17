@@ -6,6 +6,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Testcontainers.PostgreSql;
 
+using System.Net.Http.Headers;
+
 namespace AgenticShop.Ordering.IntegrationTests;
 
 /// <summary>
@@ -52,6 +54,12 @@ public sealed class OrderingApiFixture : IAsyncLifetime
 
     public HttpClient Client { get; private set; } = null!;
 
+    /// <summary>
+    /// A client with no default Authorization header, for the tests that prove what an anonymous
+    /// or differently-authenticated caller receives.
+    /// </summary>
+    public HttpClient CreateClient() => _factory!.CreateClient();
+
     /// <summary>For tests that build their own host, e.g. the startup-validation one.</summary>
     public string ConnectionString { get; private set; } = null!;
 
@@ -74,6 +82,12 @@ public sealed class OrderingApiFixture : IAsyncLifetime
         });
 
         Client = _factory.CreateClient();
+
+        // Placement needs a signed-in user, and the order's owner is the token's sub. The default
+        // client is a plain customer — not an admin, because Ordering has no admin endpoint — and
+        // seeded rows carry the same subject so reads find them.
+        Client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", TestTokens.Mint());
     }
 
     /// <summary>

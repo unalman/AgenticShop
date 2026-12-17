@@ -1,7 +1,9 @@
+using System.Security.Claims;
 using AgenticShop.Ordering.Contracts;
 using AgenticShop.Ordering.Data;
 using AgenticShop.Ordering.Domain;
 using AgenticShop.Ordering.Errors;
+using AgenticShop.Shared.Authentication;
 using AgenticShop.Shared.Validation;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -72,15 +74,25 @@ public static class OrderEndpoints
     private static async Task<IResult> PlaceAsync(
         [FromHeader(Name = IdempotencyKeyHeader)] string idempotencyKey,
         CreateOrderRequest request,
+        ClaimsPrincipal user,
         OrderingDbContext db,
         OrderPlacer placer,
         CancellationToken cancellationToken)
     {
+        // The owner comes from the token, never from the body: a request that could name its own
+        // customer would let anyone place under anyone else's identity. The fallback policy has
+        // already required a signed-in user; a valid token with no sub is still refused here.
+        var customerId = CustomerId(user);
+        if (customerId is null)
+        {
+            return Results.Unauthorized();
+        }
+
         // Checked here rather than inside the placer because the replay has to build an IResult, and
         // the placer's contract is to return a placed order. This is a fast path, not the guarantee:
         // the placer's claim on the primary key is what actually prevents a second placement, so a
         // duplicate that slips past this read is still refused downstream.
-        var replayed = await TryReplayAsync(db, idempotencyKey, cancellationToken);
+        var replayed = await TryReplayAsync(db, idempotencyKey, customerId, cancellationToken);
 
         if (replayed is not null)
         {
@@ -89,7 +101,7 @@ public static class OrderEndpoints
 
         // Every non-success outcome is an exception classified by OrderingExceptionHandler, so the
         // endpoint has one job: turn an accepted order into a 202 with a Location to poll.
-        var order = await placer.PlaceAsync(request, idempotencyKey, cancellationToken);
+        var order = await placer.PlaceAsync(request, idempotencyKey, customerId, cancellationToken);
 
         return Accepted(order);
     }
@@ -101,11 +113,14 @@ public static class OrderEndpoints
     private static async Task<IResult?> TryReplayAsync(
         OrderingDbContext db,
         string idempotencyKey,
+        string customerId,
         CancellationToken cancellationToken)
     {
+        // Both halves of the primary key: a key text another customer used is a fresh key for this
+        // one, not a replay of their order.
         var claim = await db.IdempotencyKeys
             .AsNoTracking()
-            .FirstOrDefaultAsync(k => k.Key == idempotencyKey, cancellationToken);
+            .FirstOrDefaultAsync(k => k.Key == idempotencyKey && k.CustomerId == customerId, cancellationToken);
 
         if (claim is null)
         {
@@ -172,16 +187,32 @@ public static class OrderEndpoints
 
     private static async Task<IResult> GetAsync(
         Guid id,
+        ClaimsPrincipal user,
         OrderingDbContext db,
         CancellationToken cancellationToken)
     {
+        var customerId = CustomerId(user);
+        if (customerId is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        // Id and owner in one query: another customer's order is indistinguishable from one that
+        // does not exist — 404, not 403, so its existence is not revealed.
         var order = await db.Orders
             .AsNoTracking()
             .Include(o => o.Lines)
-            .FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(o => o.Id == id && o.CustomerId == customerId, cancellationToken);
 
         return order is null
             ? Results.NotFound()
             : Results.Ok(OrderResponse.From(order));
+    }
+
+    /// <summary>The owner claim, or null when a valid token carries no sub.</summary>
+    private static string? CustomerId(ClaimsPrincipal user)
+    {
+        var value = user.FindFirst(ServiceAuthentication.SubjectClaimType)?.Value;
+        return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 }
