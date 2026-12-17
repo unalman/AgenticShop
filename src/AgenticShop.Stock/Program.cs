@@ -13,10 +13,10 @@ using Serilog;
 var builder = WebApplication.CreateBuilder(args);
 
 // Levels and category overrides come from appsettings.json, where each one is justified; ambient
-// enrichment and the access-log severity policy are in ServiceLogging.
+// enrichment, the console format and the access-log severity policy are in ServiceLogging.
 builder.Host.UseSerilog((context, configuration) => configuration
     .AddServiceLogging(context.Configuration)
-    .WriteTo.Console(outputTemplate: ServiceLogging.ConsoleOutputTemplate));
+    .WriteToServiceConsole(context.HostingEnvironment));
 
 // One span per inbound request, exported to the console here so the span tree is visible with no
 // collector running, and over OTLP whenever OTEL_EXPORTER_OTLP_ENDPOINT is set. No HttpClient

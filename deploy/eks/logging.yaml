@@ -1,0 +1,168 @@
+# Fluent Bit, one agent per node, shipping the services' logs to CloudWatch. Applied by deploy.ps1
+# right after the namespace and secrets, before the migration Jobs, so their output is captured too.
+#
+# Fluent Bit alone, not the amazon-cloudwatch-observability add-on: the add-on runs about five pods
+# and a t3.small node holds 11 total. One DaemonSet pod per node does the whole job here.
+#
+# No RBAC and no kubernetes filter: the pod name is already in the container log file name, and
+# Tag_Regex below lifts it into the tag, which becomes the CloudWatch stream name. The agent reads
+# files and writes logs; it never talks to the Kubernetes API.
+#
+# The cloudwatch output's region is a placeholder deploy.ps1 fills from Terraform, the same way it
+# fills REGISTRY/ and :TAG in the service manifests.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+  labels:
+    app.kubernetes.io/part-of: agenticshop
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fluent-bit
+  namespace: logging
+# The name and namespace are load-bearing: the Pod Identity association in
+# deploy/aws/platform/logging.tf grants the log-writing role to exactly logging/fluent-bit.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit-config
+  namespace: logging
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush         5
+        Grace         30
+        Log_Level     info
+        Parsers_File  /fluent-bit/etc/parsers.conf
+        HTTP_Server   Off
+
+    [INPUT]
+        Name              tail
+        Path              /var/log/containers/*_agenticshop_*.log
+        multiline.parser  cri
+        Tag_Regex         (?<pod_name>[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)_(?<namespace_name>[^_]+)_(?<container_name>.+)-(?<docker_id>[a-z0-9]{64})\.log$
+        Tag               kube.<namespace_name>.<pod_name>.<container_name>
+        DB                /var/log/flb_agenticshop.db
+        Skip_Long_Lines   On
+        Refresh_Interval  10
+        Mem_Buf_Limit     5MB
+
+    # The services write one JSON object per line (ServiceLogging.WriteToServiceConsole). Parsing
+    # turns its fields into queryable keys. RabbitMQ writes plain text; a line the parser cannot
+    # read passes through unchanged rather than being dropped.
+    [FILTER]
+        Name         parser
+        Match        kube.*
+        Key_Name     log
+        Parser       json
+        Reserve_Data On
+
+    # The compact formatter names the level @l and the message @m. CloudWatch metric filters
+    # reject @ in a field name ("Invalid character(s)" on $.@l), so the rename is what makes the
+    # error metric filter in logging.tf work at all. Information lines carry no @l; the rename
+    # leaves them alone.
+    #
+    # Lua, not the rename filter: this image ships the Fluent Bit 1.9.10 core, which has no
+    # rename plugin (it arrived in 2.x). Measured: the rename stanza aborts startup with
+    # "tried to instance a plugin name that don't exists". Lua is in 1.9 and does the same job.
+    [FILTER]
+        Name   lua
+        Match  kube.*
+        script /fluent-bit/etc/filters.lua
+        call   rename_compact_fields
+
+    # Kubernetes probes /health every five seconds, so healthy probes are most of the volume.
+    # Drop only the successful ones: a failing probe must still arrive. grep alone cannot express
+    # the AND of two fields, so the same lua script does.
+    [FILTER]
+        Name   lua
+        Match  kube.*
+        script /fluent-bit/etc/filters.lua
+        call   drop_healthy_probes
+
+    [OUTPUT]
+        Name              cloudwatch
+        Match             kube.*
+        region            REGION
+        log_group_name    /agenticshop/services
+        log_stream_prefix from-fluent-bit-
+        auto_create_group false
+
+  parsers.conf: |
+    [PARSER]
+        Name   json
+        Format json
+
+  filters.lua: |
+    function rename_compact_fields(tag, timestamp, record)
+        local changed = false
+        if record["@l"] ~= nil then
+            record["level"] = record["@l"]
+            record["@l"] = nil
+            changed = true
+        end
+        if record["@m"] ~= nil then
+            record["message"] = record["@m"]
+            record["@m"] = nil
+            changed = true
+        end
+        if changed then
+            return 1, timestamp, record
+        end
+        return 0, timestamp, record
+    end
+
+    function drop_healthy_probes(tag, timestamp, record)
+        if record["RequestPath"] == "/health" and tostring(record["StatusCode"]) == "200" then
+            return -1, 0, 0
+        end
+        return 0, timestamp, record
+    end
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+  namespace: logging
+  labels:
+    app: fluent-bit
+spec:
+  selector:
+    matchLabels:
+      app: fluent-bit
+  template:
+    metadata:
+      labels:
+        app: fluent-bit
+    spec:
+      serviceAccountName: fluent-bit
+      containers:
+        - name: fluent-bit
+          # Pinned, never latest or stable: a moving tag changes the parser behaviour under a
+          # running cluster. This version supports EKS Pod Identity, which is how it gets AWS
+          # credentials - no keys in the cluster.
+          image: public.ecr.aws/aws-observability/aws-for-fluent-bit:2.34.3.20261204
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 50m
+              memory: 50Mi
+            limits:
+              memory: 100Mi
+          volumeMounts:
+            - name: config
+              mountPath: /fluent-bit/etc
+            - name: varlog
+              mountPath: /var/log
+      volumes:
+        - name: config
+          configMap:
+            name: fluent-bit-config
+        # /var/log holds both the container log symlinks and the tail position database, so a
+        # restarted agent resumes where it stopped instead of resending every line it ever read.
+        - name: varlog
+          hostPath:
+            path: /var/log

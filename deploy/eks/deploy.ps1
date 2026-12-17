@@ -3,7 +3,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File deploy/eks/deploy.ps1
 #
 # Needs: AWS_PROFILE set and signed in, the "agenticshop-aws" kubectl context, images in ECR.
-# Order: namespace -> secrets -> databases -> RabbitMQ -> migrations -> services.
+# Order: namespace -> secrets -> logging agent -> databases -> RabbitMQ -> migrations -> services.
+# The logging agent starts before the migration Jobs so their output is captured too.
 param([string]$Tag = "488ce10")
 
 $ErrorActionPreference = "Stop"
@@ -29,7 +30,7 @@ function Read-Output($folder, $name) {
 
 function Publish-Manifest($file) {
   $text = Get-Content (Join-Path $eks $file) -Raw
-  $text.Replace("REGISTRY/", "$registry/").Replace(":TAG", ":$Tag") | kube apply -f -
+  $text.Replace("REGISTRY/", "$registry/").Replace(":TAG", ":$Tag").Replace("REGION", $region) | kube apply -f -
 }
 
 function New-Password {
@@ -64,13 +65,13 @@ function Wait-Job($name) {
   }
 }
 
-Write-Host "`n== 1/6 Reading addresses from Terraform"
+Write-Host "`n== 1/7 Reading addresses from Terraform"
 $registry = Read-Output $aws "registry"
 $databaseHost = Read-Output (Join-Path $aws "platform") "database_host"
 $masterSecret = Read-Output (Join-Path $aws "platform") "database_master_secret_arn"
 $region = Read-Output $aws "region"
 
-Write-Host "`n== 2/6 Namespace, disk type and secrets"
+Write-Host "`n== 2/7 Namespace, disk type and secrets"
 Publish-Manifest "namespace.yaml"
 Publish-Manifest "storage-class.yaml"
 
@@ -100,7 +101,11 @@ Set-KubeSecret "ordering-secret" @{
   RabbitMq__Url               = $broker
 }
 
-Write-Host "`n== 3/6 Databases and roles on RDS"
+Write-Host "`n== 3/7 Logging agent"
+Publish-Manifest "logging.yaml"
+kube rollout status daemonset/fluent-bit -n logging --timeout=180s
+
+Write-Host "`n== 4/7 Databases and roles on RDS"
 $masterJson = & aws secretsmanager get-secret-value --secret-id $masterSecret --region $region --query SecretString --output text
 Assert-Ok "reading the RDS master password"
 $master = $masterJson | ConvertFrom-Json
@@ -117,16 +122,16 @@ finally {
   kube delete secret rds-master -n agenticshop --ignore-not-found
 }
 
-Write-Host "`n== 4/6 RabbitMQ"
+Write-Host "`n== 5/7 RabbitMQ"
 Publish-Manifest "rabbitmq.yaml"
 kube rollout status statefulset/rabbitmq -n agenticshop --timeout=300s
 
-Write-Host "`n== 5/6 Migrations"
+Write-Host "`n== 6/7 Migrations"
 kube delete job catalog-migration stock-migration ordering-migration -n agenticshop --ignore-not-found
 Publish-Manifest "migration-jobs.yaml"
 "catalog", "stock", "ordering" | ForEach-Object { Wait-Job "$_-migration" }
 
-Write-Host "`n== 6/6 Services"
+Write-Host "`n== 7/7 Services"
 "catalog", "stock", "ordering" | ForEach-Object { Publish-Manifest "$_.yaml" }
 "catalog", "stock", "ordering" | ForEach-Object { kube rollout status "deployment/$_" -n agenticshop --timeout=180s }
 

@@ -32,3 +32,42 @@ kubectl --context agenticshop-aws delete namespace agenticshop
   steps differ; the isolation it produces is the same.
 - **The RDS master password is in the cluster only while `database-init` runs.** The script deletes it
   afterwards.
+
+## Finding a failed request
+
+Logs live in CloudWatch, not in the pods: the services write JSON to stdout, a Fluent Bit DaemonSet
+(`logging.yaml`, namespace `logging`) ships every line to `/agenticshop/services`, and the lines
+survive the pod. `deploy.ps1` starts the agent before the migration Jobs, so their output is captured
+too. Nothing here has been applied to AWS yet — the code is written and verified locally.
+
+In the CloudWatch console, open **Logs Insights** and select `/agenticshop/services`.
+
+Errors, newest first:
+
+```
+fields @timestamp, Service, message, CorrelationId, @x
+| filter level in ["Error", "Fatal"]
+| sort @timestamp desc
+| limit 50
+```
+
+One request across all three services — paste the `X-Correlation-Id` from the response:
+
+```
+fields @timestamp, Service, message, StatusCode
+| filter CorrelationId = "00c88bdfbd4cd774f43397042d174b6d"
+| sort @timestamp asc
+```
+
+The id is the W3C trace id, so one value joins Ordering's placement, its Catalog call and Stock's
+consumer work. Information lines carry no `level` field — the formatter omits the level below Error —
+so the first query matches only the lines that have one.
+
+Healthy `/health` probes are dropped by the agent: Kubernetes probes every five seconds and a 200 says
+nothing. A failing probe still arrives, so a 503 on `/health` is findable. RabbitMQ's plain-text lines
+pass through unparsed in the `log` field.
+
+Alarms: any Error or Fatal within five minutes, and RDS free storage below 2 GB, both email the
+address in `alert_email` (see [`../aws/platform/README.md`](../aws/platform/README.md)). The
+`agenticshop` dashboard shows errors over time, requests by service and status, and RDS CPU and
+connections.

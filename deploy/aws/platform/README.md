@@ -23,14 +23,23 @@ terraform plan -out platform.tfplan
 terraform apply platform.tfplan
 ```
 
-On a first run expect **29 to add, 0 to change, 0 to destroy**: 13 for the network, 4 for the database
-and 12 for the cluster. It takes roughly 15 to 20 minutes. Then point `kubectl` at the cluster:
+On a first run expect **38 to add, 0 to change, 0 to destroy**: 13 for the network, 4 for the database,
+12 for the cluster and 9 for logging. It takes roughly 15 to 20 minutes. Then point `kubectl` at the
+cluster:
 
 ```powershell
 terraform output -raw kubeconfig_command
 ```
 
 Run the command it prints, then `kubectl get nodes` should list two nodes as `Ready`.
+
+The nine logging resources are the CloudWatch side of [`../../eks/logging.yaml`](../../eks/README.md):
+the log group `/agenticshop/services` (7 days' retention), the Fluent Bit Pod Identity role and
+association, the error metric filter, an SNS topic, two alarms (any service error within five
+minutes; RDS free storage below 2 GB) and a dashboard. To receive the alarm emails, copy
+`terraform.tfvars.example` to `terraform.tfvars` (gitignored), set `alert_email` and apply again.
+**AWS sends a confirmation link to that address; the recipient must click it**, or the alarms fire
+into the void. Without `alert_email` no subscription exists and nothing is emailed.
 
 **This is billed by the hour, used or not**: about 0.19 USD an hour, 4.5 a day, at 2026-12 Frankfurt
 prices. Control plane 0.10, two nodes 0.048, database with storage 0.023, node disks and public

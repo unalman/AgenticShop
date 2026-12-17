@@ -403,6 +403,12 @@ Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
   ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
   its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order
   settled end to end there. Nothing is reachable from the internet; authentication is required first
+- CloudWatch logging: **code written 2026-12-17, not applied** — JSON logs outside Development
+  (`ServiceLogging.WriteToServiceConsole`), a Fluent Bit DaemonSet (`deploy/eks/logging.yaml`), and
+  Terraform for the log group, Pod Identity role, error metric filter, SNS alarms and a dashboard
+  (`deploy/aws/platform/logging.tf`). Verified locally (Production container run, Fluent Bit over a
+  crafted log file, `terraform plan`); nothing has run on AWS yet. See `DECISIONS.md` → "Fluent Bit
+  alone, and JSON outside Development"
 - YARP API gateway as the single entry point — deferred behind the base deploy
 - Service discovery and mTLS — deferred
 - k6 load testing; failure and chaos injection — deferred

@@ -790,6 +790,61 @@ would keep the body and break the exit code — the worse trade, since Docker wo
 a successful probe. The check's name is still one request away, in the body of `/health`; what the
 access log preserves is the status and the duration, which is what the interval-based reader needs.
 
+### Fluent Bit alone, and JSON outside Development
+
+**Context.** Phase 4's first observability gap on EKS: a service's logs lived only inside its pod
+and vanished with it. The goal is narrow — when a service fails, its owner finds the log in
+CloudWatch and gets an email. Traces, X-Ray, Container Insights and Prometheus stay out.
+
+**Decision.** One Fluent Bit DaemonSet (`deploy/eks/logging.yaml`), not the
+`amazon-cloudwatch-observability` add-on: the add-on runs about five pods and a `t3.small` node
+holds 11 total, system pods included. The services write compact JSON outside Development
+(`ServiceLogging.WriteToServiceConsole`, `RenderedCompactJsonFormatter`); Development keeps the
+text template unchanged. Terraform creates the log group `/agenticshop/services` with 7 days'
+retention, the Pod Identity role, the error metric filter, an SNS topic, two alarms and a
+dashboard (`deploy/aws/platform/logging.tf`).
+
+**Why JSON.** CloudWatch queries fields, not prose: the metric filter counts `$.level`, and Logs
+Insights follows one `CorrelationId` across the three services. The text template renders both as
+fragments of a sentence. The `Service` property, enriched from the host's application name, is
+what tells the three services' lines apart in one group.
+
+**Why Terraform creates the group, not the agent.** The agent's role allows `CreateLogStream`,
+`PutLogEvents` and `DescribeLogStreams` on that one group — no `CreateLogGroup`, no wildcard
+resource. A wrong group name then fails loudly instead of silently creating a second group
+nothing alarms on, and `terraform destroy` removes the logs with the platform.
+
+**Measured, on the pinned image `aws-for-fluent-bit:2.34.3.20261204`.**
+
+- The AWS image ships the **Fluent Bit 1.9.10 core**, not 2.x: the `rename` filter does not exist
+  there and aborts startup ("tried to instance a plugin name that don't exists"). The
+  `@l → level` and `@m → message` renames are a lua function instead. The rename itself is
+  load-bearing: CloudWatch metric filters reject `@` in a field name — `{ $.@l = "Error" }`
+  fails with "Invalid character(s)".
+- Information lines carry no `@l` at all (the formatter omits the level at Information), so they
+  have no `level` field after the rename; the error filter matches only lines that have one.
+- `StatusCode` arrives as a JSON number, not a string; the probe-drop lua compares
+  `tostring(record["StatusCode"]) == "200"` so it holds either way.
+- The probe drop needs the AND of two fields (`RequestPath = /health` and `StatusCode = 200`),
+  which grep alone cannot express; lua does. A failing probe still arrives. Verified locally
+  over a crafted CRI file: five lines in, four out — only the healthy probe dropped.
+- RabbitMQ's plain-text lines fail the JSON parser and pass through unchanged in `log`, rather
+  than being dropped.
+- The pod name reaches the stream name without the `kubernetes` filter or any RBAC: tail's
+  `Tag_Regex` lifts it from the container log file name into the tag, and `log_stream_prefix`
+  makes the stream name contain it.
+
+**Alarms.** Any Error or Fatal within five minutes (Sum over one 300 s period, threshold 0), and
+RDS `FreeStorageSpace` below 2 GB — a full disk fails every service at once, and RDS alarms on
+nothing by default. Both `treat_missing_data = "notBreaching"`: a quiet period is health. The
+metric filter's `default_value = 0` is what keeps a quiet period emitting datapoints at all.
+Email goes to `alert_email` only when it is set (nullable, default null, never a real address in
+the repository); AWS sends a confirmation link the recipient must click.
+
+**Status.** Code written and verified locally 2026-12-17 — a Production container run, the Fluent
+Bit config over a crafted log file, `terraform plan` (38 to add against an empty state). **Not
+applied to AWS.**
+
 ---
 
 ## Testing

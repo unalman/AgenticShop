@@ -14,3 +14,10 @@ variable "vpc_cidr" {
     error_message = "vpc_cidr must be a /16 IPv4 range, such as 10.0.0.0/16."
   }
 }
+
+variable "alert_email" {
+  description = "Address that receives alarm emails. Null creates no subscription. Set it in terraform.tfvars (gitignored); AWS sends a confirmation link the recipient must click."
+  type        = string
+  default     = null
+  nullable    = true
+}

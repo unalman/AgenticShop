@@ -1,12 +1,15 @@
+using Microsoft.Extensions.Hosting;
 using Serilog;
 using Serilog.Events;
+using Serilog.Formatting.Compact;
 
 namespace AgenticShop.Shared.Logging;
 
 /// <summary>
-/// The parts of a service's logging that configuration cannot express: ambient enrichment and the
-/// access-log severity policy. Levels and category overrides live in each service's
-/// <c>appsettings.json</c>, where the reasoning for each is recorded next to it.
+/// The parts of a service's logging that configuration cannot express: ambient enrichment, the
+/// console format each environment gets, and the access-log severity policy. Levels and category
+/// overrides live in each service's <c>appsettings.json</c>, where the reasoning for each is
+/// recorded next to it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -55,6 +58,35 @@ public static class ServiceLogging
         => configuration
             .ReadFrom.Configuration(config)
             .Enrich.FromLogContext();
+
+    /// <summary>
+    /// The console sink, chosen by environment: the text template in Development, compact JSON
+    /// everywhere else. A log aggregator can only query fields — a metric filter on the level, a
+    /// search on one correlation id across services — when the line is JSON, so a deployed service
+    /// must not render the human template. Development keeps the template a developer reads.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The <c>Service</c> property is what tells the three services' lines apart in one shared log
+    /// group. It comes from <see cref="IHostEnvironment.ApplicationName"/> — the name the host
+    /// already knows — rather than a second place to configure it.
+    /// </para>
+    /// <para>
+    /// The JSON formatter emits the level as <c>@l</c> and only above Information; the agent that
+    /// ships the lines renames it to <c>level</c>, because CloudWatch metric filters reject
+    /// <c>@</c> in a field name. That rename lives with the agent's configuration, not here.
+    /// </para>
+    /// </remarks>
+    public static LoggerConfiguration WriteToServiceConsole(
+        this LoggerConfiguration configuration,
+        IHostEnvironment environment)
+    {
+        configuration.Enrich.WithProperty("Service", environment.ApplicationName);
+
+        return environment.IsDevelopment()
+            ? configuration.WriteTo.Console(outputTemplate: ConsoleOutputTemplate)
+            : configuration.WriteTo.Console(new RenderedCompactJsonFormatter());
+    }
 
     /// <summary>
     /// Access logging carries no severity judgement, so this ignores the status code and any

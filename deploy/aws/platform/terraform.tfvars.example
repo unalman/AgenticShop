@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+# alert_email is optional: without it the alarms still fire, but no subscription exists to deliver
+# them. AWS sends a confirmation link to the address; the recipient must click it.
+# alert_email = "you@example.com"
