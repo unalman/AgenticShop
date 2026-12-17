@@ -44,9 +44,9 @@ that `deploy.ps1` fills from the `deploy/aws` Terraform outputs — Cognito live
 `platform`, so users survive a platform destroy. No signing key is ever deployed: the services
 validate Cognito's RS256 tokens against the issuer's metadata.
 
-**The auth change needs new images.** The images already in ECR predate it. Build and push all six
-under the new commit tag ([`../aws/README.md`](../aws/README.md) §4), then run `deploy.ps1 -Tag <new
-commit>`. `smoke.ps1` creates a temporary Cognito user with a random password, adds it to `admin`,
+**The auth change needs new images.** Images tagged `488ce10`, the default of `deploy.ps1`, predate
+it; `85d89d8` is the first tag that contains it. Always pass the tag: `deploy.ps1 -Tag 85d89d8`, or a
+newer one pushed as in [`../aws/README.md`](../aws/README.md) §4. `smoke.ps1` creates a temporary Cognito user with a random password, adds it to `admin`,
 signs it in with `admin-initiate-auth`, sends the access token, and deletes the user in `finally` —
 also after a failure. Neither the token nor the password is printed.
 
@@ -55,7 +55,7 @@ also after a failure. Neither the token nor the password is printed.
 Logs live in CloudWatch, not in the pods: the services write JSON to stdout, a Fluent Bit DaemonSet
 (`logging.yaml`, namespace `logging`) ships every line to `/agenticshop/services`, and the lines
 survive the pod. `deploy.ps1` starts the agent before the migration Jobs, so their output is captured
-too. Nothing here has been applied to AWS yet — the code is written and verified locally.
+too. The log group belongs to the platform, so destroying the platform deletes the logs.
 
 In the CloudWatch console, open **Logs Insights** and select `/agenticshop/services`.
 

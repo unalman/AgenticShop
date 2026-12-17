@@ -842,8 +842,9 @@ Email goes to `alert_email` only when it is set (nullable, default null, never a
 the repository); AWS sends a confirmation link the recipient must click.
 
 **Status.** Code written and verified locally 2026-12-17 — a Production container run, the Fluent
-Bit config over a crafted log file, `terraform plan` (38 to add against an empty state). **Not
-applied to AWS.**
+Bit config over a crafted log file, `terraform plan` (38 to add against an empty state). **Applied to
+AWS the same day:** every pod's lines arrived and one correlation id followed an order across Catalog
+and Ordering. Not exercised: an alarm firing, and its email.
 
 ---
 
@@ -993,8 +994,9 @@ the checks above); the anonymous-endpoint set is asserted against the host's own
 each service's unit tests assert the shipped non-Development `appsettings.json` carries no signing
 key; the migration test seeds rows at the previous migration and proves they survive.
 
-**Status.** Code written and verified locally 2026-12-17; **not applied to AWS.** Cognito lives in
-`deploy/aws` (not `platform`) so users survive a platform destroy.
+**Status.** Applied to AWS 2026-12-17: the EKS smoke test signed in through Cognito and its order was
+confirmed, which is the only exercise the RS256 path has had — no automated test covers it. Cognito
+lives in `deploy/aws` (not `platform`) so users survive a platform destroy.
 
 ### Fail fast on missing configuration
 

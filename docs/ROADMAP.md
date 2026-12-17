@@ -402,21 +402,22 @@ Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
 - AWS: **step 1 applied (2026-12-15)** — Terraform in `deploy/aws/` for a monthly budget alert and the
   ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
   its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order
-  settled end to end there. Nothing is reachable from the internet; authentication is required first
-- CloudWatch logging: **code written 2026-12-17, not applied** — JSON logs outside Development
+  settled end to end there. Nothing is reachable from the internet
+- CloudWatch logging: **applied 2026-12-17** — JSON logs outside Development
   (`ServiceLogging.WriteToServiceConsole`), a Fluent Bit DaemonSet (`deploy/eks/logging.yaml`), and
   Terraform for the log group, Pod Identity role, error metric filter, SNS alarms and a dashboard
-  (`deploy/aws/platform/logging.tf`). Verified locally (Production container run, Fluent Bit over a
-  crafted log file, `terraform plan`); nothing has run on AWS yet. See `DECISIONS.md` → "Fluent Bit
+  (`deploy/aws/platform/logging.tf`). On AWS, every pod's lines arrived and one
+  order was followed across Catalog and Ordering by its correlation id. Not exercised: an alarm firing
+  and its email. See `DECISIONS.md` → "Fluent Bit
   alone, and JSON outside Development"
-- Authentication and order ownership (Task 2): **code written 2026-12-17, not applied** — Cognito
+- Authentication and order ownership (Task 2): **applied 2026-12-17** — Cognito
   (`deploy/aws/cognito.tf`), JWT bearer configured once in `AgenticShop.Shared/Authentication`,
   deny-by-default with an admin group; Catalog reads public / writes admin, Stock entirely admin,
   Ordering placement any signed-in user with the order owned by the token's `sub` (another
   customer's order → 404). Idempotency key per-customer: PK `(customer_id, key)`, migration
   `AddCustomerOwnership`. Local/kind/tests use a symmetric HS256 `local_only_` key; scripts and
-  smokes mint or fetch tokens. Verified locally (642 tests); Cognito and the new images have not
-  been applied/pushed. See `DECISIONS.md` → "Authentication: Cognito, JWT bearer in Shared, and the
+  smokes mint or fetch tokens. Verified locally (642 tests) and on EKS, where the
+  smoke test placed an order with a real Cognito token. See `DECISIONS.md` → "Authentication: Cognito, JWT bearer in Shared, and the
   customer on the order", Ordering **O25**
 - YARP API gateway as the single entry point — deferred behind the base deploy
 - Service discovery and mTLS — deferred

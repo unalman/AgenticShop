@@ -404,8 +404,8 @@ contract tests · DLQ retention.
 **Phase 4 — Platform** *(in progress)*
 Kubernetes: the MVP deploys to a local kind cluster (`deploy/kind`). The AWS leg — ECR and a budget
 alert (`deploy/aws`), VPC/RDS/EKS (`deploy/aws/platform`), the EKS manifests (`deploy/eks`) and
-CloudWatch logging — is **written and committed, not applied**: the platform is destroyed between
-sessions, so nothing is running on AWS right now. YARP gateway · service discovery and mTLS ·
+CloudWatch logging — has **run end to end on AWS** with Cognito authentication. The platform is
+destroyed between sessions, so do not expect it to be running. YARP gateway · service discovery and mTLS ·
 load and chaos testing stay deferred.
 
 The order is not arbitrary. Retrying without idempotency keys double-reserves stock;
