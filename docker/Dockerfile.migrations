@@ -18,17 +18,22 @@ ARG DOTNET_SDK_TAG=11.0
 ARG DOTNET_RUNTIME_DEPS_TAG=11.0
 
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_SDK_TAG} AS build
-ARG SERVICE
 WORKDIR /source
+
+# dotnet-ef is the same for every service, so it is restored before ARG SERVICE is declared: an ARG in
+# scope is part of the cache key of every RUN below it, and would repeat this download per service.
+COPY global.json dotnet-tools.json ./
+RUN dotnet tool restore
+
+ARG SERVICE
 
 # Design-time reads appsettings.Development.json for the connection string it needs to build the model.
 ENV ASPNETCORE_ENVIRONMENT=Development
 
-COPY global.json .editorconfig Directory.Build.props Directory.Build.targets Directory.Packages.props dotnet-tools.json ./
+COPY .editorconfig Directory.Build.props Directory.Build.targets Directory.Packages.props ./
 COPY src/AgenticShop.Shared/AgenticShop.Shared.csproj src/AgenticShop.Shared/
 COPY src/${SERVICE}/${SERVICE}.csproj src/${SERVICE}/
 RUN dotnet restore src/${SERVICE}/${SERVICE}.csproj
-RUN dotnet tool restore
 
 COPY src/AgenticShop.Shared/ src/AgenticShop.Shared/
 COPY src/${SERVICE}/ src/${SERVICE}/

@@ -42,7 +42,6 @@ RUN dotnet publish src/${SERVICE}/${SERVICE}.csproj -c Release -o /app/publish /
 # Runtime.
 # -------------------------------------------------------------------------------------------
 FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_RUNTIME_TAG} AS final
-ARG SERVICE
 WORKDIR /app
 
 # The runtime image ships no HTTP client — neither curl nor wget — and a healthcheck needs one.
@@ -52,6 +51,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
+# Declared only now, on purpose. An ARG in scope is part of the cache key of every RUN below it, so
+# declaring it before the apt-get above would reinstall curl once per service, for identical layers.
+ARG SERVICE
 COPY --from=build /app/publish ./
 
 # The base image defines a non-root `app` account (UID 1654) but leaves USER unset, so its default
