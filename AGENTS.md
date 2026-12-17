@@ -261,7 +261,9 @@ add it. Nothing else on the list above has been unblocked.
 **Now permitted, because Phase 4 has started:** **Kubernetes / Helm** — raw manifests deploying the
 three services, PostgreSQL and RabbitMQ to a local kind cluster, with a migration Job; the services run
 Production, where §4.4's Development-only `MigrateAsync` does not apply, so the schema is applied
-explicitly. YARP, mTLS, service discovery and load/chaos testing stay deferred behind it.
+explicitly. **Terraform** — in `deploy/aws/`, for AWS resources only; Kubernetes objects stay in
+`kubectl` manifests. Never commit its state or `terraform.tfvars`, and never `apply` or `destroy` without
+being asked. YARP, mTLS, service discovery and load/chaos testing stay deferred behind it.
 
 Three of those carry a rule that is easy to get wrong, and only one of them is fully test-guarded.
 **A health check that calls another service must carry the `ready` tag**, or it lands on `/health` and

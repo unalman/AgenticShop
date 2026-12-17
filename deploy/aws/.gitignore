@@ -1,0 +1,14 @@
+# Downloaded providers.
+.terraform/
+
+# State records every managed resource and can hold secrets in plain text.
+*.tfstate
+*.tfstate.*
+
+# Saved plans embed the same values as state.
+*.tfplan
+
+# Personal values (your e-mail address). terraform.tfvars.example is the committed template.
+*.tfvars
+
+# .terraform.lock.hcl is deliberately NOT ignored: it pins provider versions and is committed.

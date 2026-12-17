@@ -25,6 +25,7 @@ tests/
 http/
 scripts/
 docker/postgres/
+deploy/
 docker-compose.yml
 **/*.md
 .env
