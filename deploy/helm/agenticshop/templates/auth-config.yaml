@@ -1,0 +1,16 @@
+{{/*
+EKS only (auth.fromConfigMap). Cognito lives in deploy/aws, so its issuer and client id survive a
+platform destroy. They are not secrets, but they are environment-specific: deploy.ps1 passes them
+from the Terraform outputs with --set. Never a signing key here — the services validate Cognito's
+RS256 tokens against the issuer's metadata.
+*/}}
+{{- if .Values.auth.fromConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: auth-config
+  namespace: {{ .Release.Namespace }}
+data:
+  Auth__Issuer: {{ .Values.auth.issuer | quote }}
+  Auth__ClientId: {{ .Values.auth.clientId | quote }}
+{{- end }}

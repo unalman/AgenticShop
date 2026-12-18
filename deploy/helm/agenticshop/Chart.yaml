@@ -1,0 +1,9 @@
+apiVersion: v2
+name: agenticshop
+description: >-
+  The AgenticShop app release: three Deployments and Services, their migration Jobs as Helm hooks,
+  and the EKS auth-config ConfigMap. The platform (Postgres, RabbitMQ, namespaces, secrets, logging
+  agent, database-init) stays raw and script-managed — hooks run before the release's main resources,
+  so the database and broker must already exist. See docs/tasks/04-helm.md and docs/DECISIONS.md.
+type: application
+version: 0.1.0

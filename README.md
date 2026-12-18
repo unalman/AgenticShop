@@ -406,7 +406,9 @@ Dead-letter replay worker (done) · order-timeout worker (done) · read models �
 contract tests (done) · DLQ retention.
 
 **Phase 4 — Platform** *(in progress)*
-Kubernetes: the MVP deploys to a local kind cluster (`deploy/kind`). The AWS leg — ECR and a budget
+Kubernetes: the MVP deploys to a local kind cluster (`deploy/kind`). The app release is a Helm chart
+(`deploy/helm/agenticshop`) with kind and AWS values — migration hooks, rollback verified; the platform
+stays raw manifests. The AWS leg — ECR and a budget
 alert (`deploy/aws`), VPC/RDS/EKS (`deploy/aws/platform`), the EKS manifests (`deploy/eks`) and
 CloudWatch logging — has **run end to end on AWS** with Cognito authentication. The platform is
 destroyed between sessions, so do not expect it to be running. YARP gateway · service discovery and mTLS ·

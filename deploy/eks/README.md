@@ -15,6 +15,16 @@ script stops at once, before any AWS or kubectl call. ECR's lifecycle keeps the 
 tagged images** per repository, so only the five newest published commits can be deployed; an older
 tag is gone and must be rebuilt by hand ([`../aws/README.md`](../aws/README.md) §4).
 
+The app release — Deployments, Services, migration hooks and the `auth-config` ConfigMap — is the Helm
+chart `deploy/helm/agenticshop` with `values-aws.yaml`; registry, tag and the Cognito values are passed
+with `--set` at deploy time, so no account id or stale default is committed. The platform steps
+(namespace, secrets, logging agent, database-init, RabbitMQ) stay raw. Release history and rollback:
+
+```powershell
+helm history agenticshop -n agenticshop
+helm rollback agenticshop <REVISION> -n agenticshop --wait   # re-runs the migration hooks; idempotent
+```
+
 Delete the namespaces **before** `terraform destroy`, or RabbitMQ's disk is left behind and billed
 (the `logging` namespace has no disk, but its DaemonSet should go while the cluster can still delete
 it cleanly):
@@ -46,7 +56,8 @@ kubectl --context agenticshop-aws delete namespace agenticshop logging
 Catalog reads and the health endpoints are public; Catalog writes and all of Stock need the Cognito
 `admin` group; Ordering placement needs any signed-in user, and an order is readable only by its owner
 (the token's `sub`). The services read `Auth__Issuer`/`Auth__ClientId` from the `auth-config` ConfigMap
-that `deploy.ps1` fills from the `deploy/aws` Terraform outputs — Cognito lives there, not in
+the Helm chart renders — `deploy.ps1` passes the `deploy/aws` Terraform outputs to it with `--set`.
+Cognito lives there, not in
 `platform`, so users survive a platform destroy. No signing key is ever deployed: the services
 validate Cognito's RS256 tokens against the issuer's metadata.
 

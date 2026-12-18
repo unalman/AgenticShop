@@ -1,6 +1,6 @@
-# CI: build, test, a migrations drift gate, and — on main only — publishing the six images to ECR
-# over OIDC. No deployment, no cache. The reasoning is recorded in docs/DECISIONS.md under
-# "CI as a drift gate, not a deployment pipeline" and "CI publishes the images to ECR over OIDC".
+# CI: build, test, a migrations drift gate, a Helm render gate, and — on main only — publishing the
+# six images to ECR over OIDC. No deployment, no cache. The reasoning is recorded in docs/DECISIONS.md
+# under "CI as a drift gate, not a deployment pipeline" and "CI publishes the images to ECR over OIDC".
 #
 # The verify job is one job, deliberately. The whole suite runs in about a minute, so splitting
 # build / unit / integration into parallel jobs would pay for a second restore and an artifact
@@ -76,6 +76,35 @@ jobs:
           dotnet ef migrations has-pending-model-changes --configuration Release --no-build --project src/AgenticShop.Catalog --startup-project src/AgenticShop.Catalog
           dotnet ef migrations has-pending-model-changes --configuration Release --no-build --project src/AgenticShop.Stock --startup-project src/AgenticShop.Stock
           dotnet ef migrations has-pending-model-changes --configuration Release --no-build --project src/AgenticShop.Ordering --startup-project src/AgenticShop.Ordering
+
+      # The app release is a Helm chart (deploy/helm/agenticshop). lint catches template errors; the
+      # render gate catches a template that stops substituting — a REGISTRY/TAG/REGION placeholder
+      # reaching a cluster would be an invalid image reference, and nothing else here would notice.
+      # SHA-pinned like the publish job's actions; the Helm version matches the one the deploy
+      # scripts are verified against.
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+
+      - name: Helm lint and render gate
+        run: |
+          set -euo pipefail
+          chart=deploy/helm/agenticshop
+          helm lint "$chart" -f "$chart/values-kind.yaml"
+          helm lint "$chart" -f "$chart/values-aws.yaml" \
+            --set image.tag=ci-render --set auth.issuer=https://ci.invalid --set auth.clientId=ci
+          helm template agenticshop "$chart" -f "$chart/values-kind.yaml" > kind-rendered.yaml
+          helm template agenticshop "$chart" -f "$chart/values-aws.yaml" \
+            --set-string image.registry=000000000000.dkr.ecr.eu-central-1.amazonaws.com/ \
+            --set image.tag=ci-render --set auth.issuer=https://ci.invalid --set auth.clientId=ci \
+            > aws-rendered.yaml
+          if grep -Eq 'REGISTRY/|:TAG|REGION' kind-rendered.yaml aws-rendered.yaml; then
+            echo "a substitution placeholder survived rendering" >&2
+            exit 1
+          fi
+          grep -q 'agenticshop/catalog:local' kind-rendered.yaml
+          grep -q 'agenticshop/catalog:ci-render' aws-rendered.yaml
 
       # A broken docker/Dockerfile.service or Dockerfile.migrations now fails CI: the publish job
       # below builds both on every push to main. Pull requests still build no images — that part of

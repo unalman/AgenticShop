@@ -1,0 +1,119 @@
+{{/*
+One Deployment per service. The probe pattern is load-bearing and identical across the three:
+
+  liveness  tcpSocket — is the process listening? Deliberately NOT /health: each service's /health
+            includes its own database check, and using it for liveness would restart the pod on a
+            Postgres outage, which a restart cannot fix.
+  readiness httpGet /health — gates traffic on the database being reachable. Ordering DOES expose
+            /health/ready (it probes Catalog), but K8s readiness must NOT use it: Ordering can still
+            serve reads and accept orders (202 Pending) without Catalog, and gating readiness on a
+            downstream would pull it out of the Service for an outage it can partially survive —
+            the exact conflation the two endpoints exist to prevent (AGENTS.md §8). /health/ready
+            stays an operator signal, not a traffic gate.
+  startup   gives the boot a bounded grace before liveness/readiness take over.
+
+ASPNETCORE_ENVIRONMENT=Production: no auto-migration, no OpenAPI/Scalar, config from the Secret.
+The auth env source is the one conditional: kind reads HS256 values from the per-service Secret,
+EKS reads issuer/clientId from the auth-config ConfigMap and never a signing key.
+*/}}
+{{- range $name := list "catalog" "stock" "ordering" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ $name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+    spec:
+      containers:
+        - name: {{ $name }}
+          image: "{{ $.Values.image.registry }}agenticshop/{{ $name }}:{{ $.Values.image.tag }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          ports:
+            - containerPort: 8080
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            - name: ASPNETCORE_HTTP_PORTS
+              value: "8080"
+            - name: ConnectionStrings__{{ $name | title }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}-secret
+                  key: ConnectionStrings__{{ $name | title }}
+            {{- if ne $name "catalog" }}
+            - name: RabbitMq__Url
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}-secret
+                  key: RabbitMq__Url
+            {{- end }}
+            {{- if eq $name "ordering" }}
+            # Not a secret — the in-cluster DNS name of Catalog's Service, container port 8080
+            # (the host-published 5081 is unreachable from inside the cluster). Ordering resolves
+            # every order line against Catalog mid-placement, so startup requires this base URL.
+            - name: Services__Catalog__BaseUrl
+              value: "http://catalog:8080"
+            {{- end }}
+            {{- if $.Values.auth.fromConfigMap }}
+            - name: Auth__Issuer
+              valueFrom:
+                configMapKeyRef:
+                  name: auth-config
+                  key: Auth__Issuer
+            - name: Auth__ClientId
+              valueFrom:
+                configMapKeyRef:
+                  name: auth-config
+                  key: Auth__ClientId
+            {{- else }}
+            - name: Auth__Issuer
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}-secret
+                  key: Auth__Issuer
+            - name: Auth__ClientId
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}-secret
+                  key: Auth__ClientId
+            - name: Auth__SigningKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}-secret
+                  key: Auth__SigningKey
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            failureThreshold: 30
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+{{- end }}

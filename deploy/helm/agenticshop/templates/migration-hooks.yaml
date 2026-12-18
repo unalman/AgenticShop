@@ -1,0 +1,69 @@
+{{/*
+One migration Job per service, as Helm hooks. WHY hooks and not plain resources: the services run
+Production, where §4.4's MigrateAsync does not fire, so the schema must exist before a service
+serves a query. pre-install/pre-upgrade/pre-rollback hooks run to completion BEFORE the release's
+Deployments apply, which is exactly the ordering deploy.ps1 used to enforce by hand. The three
+databases are independent, so equal weight lets them run in parallel.
+
+The database and broker are NOT in this chart: hooks run before the release's main resources, so
+Postgres/RabbitMQ must already be up — deploy.ps1 applies them raw first. Secrets are never
+templated here either; the Jobs reference the existing per-service Secrets.
+
+before-hook-creation deletes the previous run's Job before re-creating it (Jobs are immutable).
+Re-running a bundle is idempotent: EF checks its history table, which is why pre-rollback is safe.
+
+Auth values are NOT needed here (measured): RequireAuthSettings runs after Build(), which EF's
+design-time host intercepts, so the bundle starts without them — unlike the connection string,
+whose validation fires during service registration.
+*/}}
+{{- range $name := list "catalog" "stock" "ordering" }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-migration
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ $name }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade,pre-rollback
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: "{{ $.Values.image.registry }}agenticshop/{{ $name }}-migrations:{{ $.Values.image.tag }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["sh", "-c"]
+          args: ['./efbundle --connection "$ConnectionStrings__{{ $name | title }}"']
+          env:
+            # The bundle re-runs the design-time host at startup, and Program.cs validates
+            # ConnectionStrings:<Service> BEFORE --connection is applied. So the real config key must
+            # be present as an env var, not just passed as a bundle argument. .NET reads
+            # ConnectionStrings__<Service> as ConnectionStrings:<Service>.
+            - name: ConnectionStrings__{{ $name | title }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}-secret
+                  key: ConnectionStrings__{{ $name | title }}
+            {{- if ne $name "catalog" }}
+            # Stock/Ordering startup validates the broker URL too (OutboxPublisher.RequireBrokerUrl),
+            # and the bundle re-runs that validation. The Replay/OrderTimeout bounds come from the
+            # appsettings.json carried in the bundle image.
+            - name: RabbitMq__Url
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}-secret
+                  key: RabbitMq__Url
+            {{- end }}
+            {{- if eq $name "ordering" }}
+            - name: Services__Catalog__BaseUrl
+              value: "http://catalog:8080"
+            {{- end }}
+{{- end }}

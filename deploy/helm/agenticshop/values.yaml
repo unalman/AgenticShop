@@ -1,0 +1,30 @@
+# Defaults. The two environment files (values-kind.yaml, values-aws.yaml) select the shape;
+# deploy.ps1 passes registry/tag/auth values at deploy time — never committed here.
+
+image:
+  # ECR prefix ending with "/" on AWS, set from `terraform output -raw registry` by deploy.ps1.
+  # Empty for kind, whose images are loaded into the node as agenticshop/<name>:<tag>.
+  # The account id inside a real registry URL must never reach this repository.
+  registry: ""
+  tag: local
+  # ECR tags are immutable and kind loads images by hand, so IfNotPresent is right for both.
+  pullPolicy: IfNotPresent
+
+auth:
+  # false (kind): Auth__Issuer/ClientId/SigningKey come from the per-service Secret — the published
+  #   local_only_ HS256 placeholders, so one dev token works against the cluster.
+  # true (EKS): Auth__Issuer/ClientId come from the auth-config ConfigMap this chart renders;
+  #   never a signing key — the services validate Cognito's RS256 tokens against the issuer metadata.
+  fromConfigMap: false
+  issuer: ""
+  clientId: ""
+
+services:
+  # A nodePort sets type NodePort with that port (kind maps 30081-30083 to host 5081-5083 in
+  # kind-config.yaml); null leaves the Service ClusterIP, reachable only inside the cluster.
+  catalog:
+    nodePort: null
+  stock:
+    nodePort: null
+  ordering:
+    nodePort: null

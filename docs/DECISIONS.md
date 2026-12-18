@@ -287,6 +287,54 @@ smoke settled an order with a real Cognito token — the chain CI → ECR → EK
 
 ---
 
+### Helm for the app release — not Kustomize, and not the platform
+
+**Context.** Task 4 (`docs/tasks/04-helm.md`, 2026-12-18). The deploy scripts templated manifests by
+hand (`REGISTRY/`, `:TAG`, `REGION` string substitution) and kept near-duplicate kind/EKS copies. The
+roadmap's "Helm/Kustomize" item is resolved as **Helm only**: for this project's needs (two environment
+variants, image tags, one-command deploy) they overlap fully, and Helm adds release history and
+rollback, which the scripts lacked. Kustomize's extras — patching upstream charts, GitOps overlays —
+have no subject here. One tool per problem.
+
+**Decision.** One chart, `deploy/helm/agenticshop`, with `values-kind.yaml` and `values-aws.yaml`.
+It covers the **app release only**: three Deployments and Services, the three migration Jobs as hooks
+(`pre-install,pre-upgrade,pre-rollback`, `before-hook-creation`), and the EKS `auth-config` ConfigMap.
+`helm upgrade --install --rollback-on-failure --timeout 10m`. The platform — Postgres, RabbitMQ,
+namespaces, storage class, secrets, the logging agent, database-init — stays raw and script-managed.
+
+**The traps, each measured or load-bearing:**
+
+- **Hook ordering is why the platform stays out.** Pre-install/pre-upgrade hooks run *before* the
+  release's main resources. Migration hooks need a reachable database and broker; if Postgres and
+  RabbitMQ were main resources of the same release, a fresh install would migrate against nothing.
+  The scripts apply them first, exactly as before.
+- **Secrets never enter the chart or `--set`.** Helm stores rendered values in its release Secret;
+  a password passed through is duplicated into release metadata and an upgrade could rotate it.
+  kind's published-placeholder secrets moved verbatim to `deploy/kind/secrets.yaml`; EKS keeps
+  generating them once and reusing them.
+- **Helm adopts nothing.** Resources already applied by `kubectl` carry no Helm ownership metadata,
+  and the first `helm install` fails on them. The transition deletes the old app Deployments,
+  Services and Jobs once; from then on the release owns them.
+- **Helm 4 renamed `--atomic` to `--rollback-on-failure`.** The spec was written against v3; winget's
+  current stable is 4.3.3, and CI pins the same version. `--atomic` still works but warns.
+- **Rollback re-runs the migrations** (`pre-rollback`): EF bundles check their history table, so a
+  re-run is idempotent and the ordering guarantee holds on the way back too.
+- **The auth divergence is one conditional**, not a redesign: kind reads HS256 values from the
+  per-service Secret; EKS reads issuer/clientId from `auth-config` and never a signing key.
+
+**CI gate.** The verify job installs Helm (`azure/setup-helm`, SHA-pinned, version matched to the
+deploy scripts) and runs `helm lint` plus `helm template` for both values files; a surviving
+`REGISTRY/`/`:TAG`/`REGION` placeholder fails the job. A template that stops substituting fails CI,
+not a deploy.
+
+**Status.** Verified on kind 2026-12-18: deploy + `SMOKE OK`; upgrade `local → roll-a → roll-b` with
+the running pods' images asserted at each step; `helm rollback` to the `roll-a` revision returned the
+pods to `roll-a` and smoked green; two consecutive same-tag deploys succeeded (revisions 5 and 6).
+The EKS leg is script-ready and renders correctly, but **not verified live** — the platform is
+destroyed between sessions; its deploy + smoke + rollback run the next time the owner applies it.
+
+---
+
 ## Topology and boundaries
 
 ### Three separate hosts, not a modular monolith

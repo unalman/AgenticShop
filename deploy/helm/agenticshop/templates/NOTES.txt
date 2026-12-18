@@ -1,0 +1,12 @@
+AgenticShop app release {{ .Chart.Version }} installed as "{{ .Release.Name }}" in {{ .Release.Namespace }}.
+
+{{ if .Values.auth.fromConfigMap -}}
+Access: nothing is exposed to the internet. Tunnel through the Kubernetes API:
+  kubectl port-forward -n {{ .Release.Namespace }} service/catalog 6081:8080   (stock 6082, ordering 6083)
+{{- else -}}
+Access: host ports 5081 (catalog), 5082 (stock), 5083 (ordering) via kind's NodePort mappings.
+{{- end }}
+
+History:  helm history {{ .Release.Name }} -n {{ .Release.Namespace }}
+Rollback: helm rollback {{ .Release.Name }} <REVISION> -n {{ .Release.Namespace }} --wait
+          Re-runs the migration hooks; EF bundles are idempotent, so the schema is safe either way.

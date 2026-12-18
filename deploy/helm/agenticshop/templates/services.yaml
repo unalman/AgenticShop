@@ -1,0 +1,31 @@
+{{/*
+A nodePort in values selects NodePort (kind maps 30081-30083 to host 5081-5083); without one the
+Service is ClusterIP — on EKS nothing is exposed to the internet, kubectl port-forward is the way in.
+The cluster DNS name (<service>:8080) is what Ordering calls and what the broker URL resolves.
+*/}}
+{{- range $name := list "catalog" "stock" "ordering" }}
+{{- $svc := index $.Values.services $name }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ $name }}
+spec:
+  {{- if $svc.nodePort }}
+  type: NodePort
+  {{- else }}
+  type: ClusterIP
+  {{- end }}
+  selector:
+    app: {{ $name }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      {{- if $svc.nodePort }}
+      nodePort: {{ $svc.nodePort }}
+      {{- end }}
+{{- end }}

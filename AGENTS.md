@@ -259,12 +259,15 @@ the committed answer for such a re-offer without taking stock twice. Consumer re
 jobs lost their subject when the confirm phase was deleted, and no later phase reintroduces one. Do not
 add it. Nothing else on the list above has been unblocked.
 
-**Now permitted, because Phase 4 has started:** **Kubernetes / Helm** — raw manifests deploying the
-three services, PostgreSQL and RabbitMQ to a local kind cluster, with a migration Job; the services run
-Production, where §4.4's Development-only `MigrateAsync` does not apply, so the schema is applied
-explicitly. **Terraform** — in `deploy/aws/`, for AWS resources only; Kubernetes objects stay in
-`kubectl` manifests. Never commit its state or `terraform.tfvars`, and never `apply` or `destroy` without
-being asked. YARP, mTLS, service discovery and load/chaos testing stay deferred behind it.
+**Now permitted, because Phase 4 has started:** **Kubernetes / Helm** — the app release is a Helm chart
+(`deploy/helm/agenticshop`, Task 4): three Deployments/Services, migration Jobs as pre-install/upgrade/
+rollback hooks, kind and AWS values. The platform (PostgreSQL, RabbitMQ, namespaces, secrets, logging)
+stays raw and script-managed: hooks run before the release's main resources and must find a live
+database, and secrets must never enter Helm's release metadata. The services run Production, where
+§4.4's Development-only `MigrateAsync` does not apply, so the schema is applied explicitly. Kustomize
+is deliberately not adopted — one tool per problem. **Terraform** — in `deploy/aws/`, for AWS resources
+only. Never commit its state or `terraform.tfvars`, and never `apply` or `destroy` without being asked.
+YARP, mTLS, service discovery and load/chaos testing stay deferred behind it.
 
 **Now permitted, because the owner lifted it for Task 2 (2026-12-17): authentication / authorization.**
 Cognito issues tokens; JWT bearer is configured once in `AgenticShop.Shared/Authentication`

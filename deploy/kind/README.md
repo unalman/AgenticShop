@@ -6,15 +6,17 @@ of Phase 4; the second leg deploys the same shape to AWS EKS.
 
 ## Run it
 
-From the repository root, in a fresh terminal (Docker running, `kind` and `kubectl` installed):
+From the repository root, in a fresh terminal (Docker running, `kind`, `kubectl` and `helm` installed):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/deploy.ps1   # build + load + apply
+powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/deploy.ps1   # build + load + platform + Helm release
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/smoke.ps1    # end-to-end order flow
 ```
 
-`deploy.ps1` is idempotent: it creates the cluster if absent, rebuilds and reloads the images, and
-re-applies everything in dependency order. Teardown: `kind delete cluster --name agenticshop`.
+`deploy.ps1` is idempotent: it creates the cluster if absent, rebuilds and reloads the images, applies
+the platform raw, then `helm upgrade --install`s the app release — migration hooks complete before the
+Deployments apply, and `--rollback-on-failure` returns a failed rollout to the previous release.
+Teardown: `kind delete cluster --name agenticshop`.
 
 Services reach the host on the same ports compose uses — **5081 Catalog, 5082 Stock, 5083 Ordering** —
 so `http/*.http` works unchanged.
@@ -26,7 +28,23 @@ so `http/*.http` works unchanged.
 | Postgres | StatefulSet + PVC | durable data; one instance, three databases, per-service non-superuser roles (`init-dbs.sh` reused as a ConfigMap) |
 | RabbitMQ | StatefulSet + PVC | durable queues survive a restart; no management plugin |
 | Catalog / Stock / Ordering | Deployment + NodePort Service | stateless APIs; state lives in Postgres |
-| per-service migration | Job (run-once) | applies the schema before the service starts |
+| per-service migration | Job as a Helm hook | applies the schema before the service starts; re-runs idempotently on upgrade and rollback |
+
+## The app release is Helm-managed
+
+`deploy/helm/agenticshop` (here `values-kind.yaml`, on EKS `values-aws.yaml`) owns the three
+Deployments, Services and migration hooks. The platform above stays raw for two reasons: hooks run
+*before* the release's main resources, so Postgres and RabbitMQ must already be up; and secrets never
+enter Helm's release metadata. Release history and rollback:
+
+```powershell
+helm history agenticshop -n agenticshop
+helm rollback agenticshop <REVISION> -n agenticshop --wait   # re-runs the migration hooks; idempotent
+```
+
+One-time transition: a cluster deployed before the chart carries raw app resources without Helm
+ownership metadata, and the first `helm install` fails on them. Delete the old app Deployments,
+Services and Jobs once; from then on the release owns them.
 
 ## The concepts, and why each choice
 
@@ -49,7 +67,8 @@ Ordering calls `http://catalog:8080` — the *container* port, not the host-publ
 so a Production container does **not** create its own schema. `docker/Dockerfile.migrations` builds an
 **EF Core migration bundle** — a self-contained executable that applies migrations without the SDK and
 without touching the startup guard. A Kubernetes **Job** runs it once, to completion, before the Deployment
-rolls out (`deploy.ps1` waits for `Complete`). Two measured gotchas:
+rolls out — a Helm `pre-install`/`pre-upgrade`/`pre-rollback` hook, so the ordering holds on upgrades and
+rollbacks too. Two measured gotchas:
 - The bundle **re-runs the app's design-time host** at startup, so `Program.cs`'s startup validation fires
   *before* `--connection` is applied. The Job must inject the real config key `ConnectionStrings__<Service>`
   as an env var (and, for Stock/Ordering, `RabbitMq__Url` and Ordering's `Services__Catalog__BaseUrl`).

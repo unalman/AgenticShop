@@ -31,6 +31,7 @@ Everything here describes the verified current state.
 | Tracing | `OpenTelemetry.Extensions.Hosting` + AspNetCore/Http instrumentation + Console/OTLP exporters, configured once in `AgenticShop.Shared` | 1.19.1 / 1.19.0 |
 | Health | ASP.NET Core health checks (framework) + `…HealthChecks.EntityFrameworkCore` for the database check | 11.0.x / 11.0.0 |
 | Containers | Docker / Compose | 29.9.2 / 5.6.1 |
+| App packaging | Helm chart `deploy/helm/agenticshop` — kind and AWS values; the platform stays raw manifests | 4.3.3 |
 | Service images | `mcr.microsoft.com/dotnet/sdk` (build) → `…/aspnet` (runtime). One Dockerfile for all three services, parameterised by project name; tags float the minor | 11.0 |
 | Test DB / host | `Testcontainers.PostgreSql` + `Testcontainers.RabbitMQ` / `Mvc.Testing` | 4.15.0 / 11.0.0 |
 | Tests | xunit + FluentAssertions | 2.9.3 / 8.11.0 |
@@ -49,6 +50,7 @@ file; when the two disagree, the build file is right and this document is stale.
 | `dotnet-tools.json` | `dotnet-ef` |
 | `docker-compose.yml` | the `postgres:17-alpine` and `rabbitmq:4-alpine` images |
 | `docker/Dockerfile.service` | the `DOTNET_SDK_TAG` / `DOTNET_RUNTIME_TAG` defaults, the `curl` a healthcheck needs, and the explicit `USER app` |
+| `.github/workflows/ci.yml` | the Helm version the render gate installs — matched to the one the deploy scripts are verified against |
 
 Change a version in its pinning file and update §1 in the same commit.
 
@@ -71,5 +73,7 @@ are recorded in `Directory.Packages.props`, where the versions live. The same is
 
 A decision taken while building one service lives in that service's `docs/DECISIONS.md` instead. The
 resilience row is such a case: `src/AgenticShop.Ordering/docs/DECISIONS.md` → **O18**, which covers
-the policy values, why retry is enabled per request rather than per client, and why creating a
-reservation is the one call exempt from it.
+the policy values and why retry is enabled per request rather than per client. The reserve exemption
+it once carried was deleted with the synchronous call — a future outbound write must re-earn it.
+The app-packaging row is settled by `DECISIONS.md` → "Helm for the app release — not Kustomize, and
+not the platform".

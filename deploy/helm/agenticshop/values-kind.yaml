@@ -1,0 +1,12 @@
+# Local kind cluster: images loaded into the node, NodePorts mapped to host 5081-5083,
+# HS256 auth values from the per-service Secrets (deploy/kind/secrets.yaml, published placeholders).
+image:
+  tag: local
+
+services:
+  catalog:
+    nodePort: 30081
+  stock:
+    nodePort: 30082
+  ordering:
+    nodePort: 30083

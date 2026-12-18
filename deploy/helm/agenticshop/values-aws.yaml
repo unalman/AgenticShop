@@ -1,0 +1,13 @@
+# EKS: images pulled from ECR, ClusterIP only (nothing is exposed to the internet),
+# Cognito RS256 via the auth-config ConfigMap.
+#
+# registry and tag are deliberately empty here: deploy/eks/deploy.ps1 passes them with
+# --set image.registry=$registry/ --set image.tag=$Tag (its -Tag parameter is required).
+# auth.issuer/auth.clientId come from the deploy/aws Terraform outputs the same way.
+# An account id or a stale default tag must never be committed in this file.
+image:
+  registry: ""
+  tag: ""
+
+auth:
+  fromConfigMap: true

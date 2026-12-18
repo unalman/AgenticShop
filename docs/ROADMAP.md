@@ -393,14 +393,18 @@ priority: Phase 4 (Kubernetes) is next.
 ## Phase 4 — Platform
 
 **Started 2026-12-02 with Kubernetes — the MVP target.** Raw manifests to a local kind cluster first;
-Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
+**Helm done (2026-12-18, Kustomize deliberately not adopted)**; a real ingress, YARP, mTLS and
+load/chaos follow.
 
-- Kubernetes: **kind leg complete, AWS leg verified** — raw kubectl manifests deploy the three
-  services, PostgreSQL (one instance, three databases, per-service non-superuser roles) and RabbitMQ
-  to a local kind cluster, with a migration Job (the services run Production; §4.4 confines
-  `MigrateAsync` to Development, so the schema is applied explicitly via EF migration bundles),
-  ConfigMap/Secret config, NodePort access. The same shape runs on EKS (`deploy/eks`), deployed from
-  the images CI publishes. Helm/Kustomize and a real ingress are still to come
+- Kubernetes: **kind leg complete, AWS leg verified; Helm done (2026-12-18)** — the platform
+  (PostgreSQL — one instance, three databases, per-service non-superuser roles — RabbitMQ, namespaces,
+  secrets) is raw kubectl manifests; the app release is a Helm chart (`deploy/helm/agenticshop`) with
+  kind and AWS values: three Deployments/Services and the migration Jobs as pre-install/upgrade/rollback
+  hooks (the services run Production; §4.4 confines `MigrateAsync` to Development, so the schema is
+  applied explicitly via EF migration bundles). NodePort access on kind, ClusterIP on EKS, deployed
+  from the images CI publishes. Deploy, smoke and a rollback proof verified on kind; the EKS leg runs
+  the same chart, verified live the next time the platform is up. Kustomize deliberately not adopted
+  (`DECISIONS.md` → "Helm for the app release"); a real ingress is still to come
 - AWS: **step 1 applied (2026-12-15)** — Terraform in `deploy/aws/` for a monthly budget alert and the
   ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
   its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order

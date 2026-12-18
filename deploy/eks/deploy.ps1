@@ -5,9 +5,9 @@
 # -Tag is required: the first 7 characters of a commit whose images CI published to ECR. There is
 # no default — a stale default once pointed at an image without authentication.
 #
-# Needs: AWS_PROFILE set and signed in, the "agenticshop-aws" kubectl context, images in ECR.
-# Order: namespace -> secrets -> logging agent -> databases -> RabbitMQ -> migrations -> services.
-# The logging agent starts before the migration Jobs so their output is captured too.
+# Needs: AWS_PROFILE set and signed in, the "agenticshop-aws" kubectl context, helm, images in ECR.
+# Order: namespace -> secrets -> logging agent -> databases -> RabbitMQ -> app release (Helm).
+# The logging agent starts before the migration hooks so their output is captured too.
 param([string]$Tag)
 
 $ErrorActionPreference = "Stop"
@@ -25,6 +25,14 @@ $aws = Join-Path (Split-Path $PSScriptRoot -Parent) "aws"
 
 # PowerShell does not stop when a program fails, so every call is checked here.
 function Assert-Ok($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)" } }
+
+# Resolve helm: prefer PATH, fall back to the winget install location (a long-lived shell may keep
+# the stale PATH the install updated).
+$helm = (Get-Command helm -ErrorAction SilentlyContinue).Source
+if (-not $helm) {
+  $helm = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Helm.Helm_*\windows-amd64\helm.exe" | Select-Object -First 1 -ExpandProperty FullName
+}
+if (-not $helm) { throw "helm not found. Install it: winget install --id Helm.Helm" }
 
 # Always names the context, so this cannot touch the local kind cluster by mistake.
 function kube {
@@ -76,7 +84,7 @@ function Wait-Job($name) {
   }
 }
 
-Write-Host "`n== 1/7 Reading addresses from Terraform"
+Write-Host "`n== 1/6 Reading addresses from Terraform"
 $registry = Read-Output $aws "registry"
 $databaseHost = Read-Output (Join-Path $aws "platform") "database_host"
 $masterSecret = Read-Output (Join-Path $aws "platform") "database_master_secret_arn"
@@ -84,15 +92,9 @@ $region = Read-Output $aws "region"
 $authIssuer = Read-Output $aws "auth_issuer"
 $authClientId = Read-Output $aws "auth_client_id"
 
-Write-Host "`n== 2/7 Namespace, disk type and secrets"
+Write-Host "`n== 2/6 Namespace, disk type and secrets"
 Publish-Manifest "namespace.yaml"
 Publish-Manifest "storage-class.yaml"
-
-# Cognito lives in deploy/aws, so its issuer and client id survive a platform destroy. They are not
-# secrets, but they are environment-specific, so they come from Terraform outputs rather than a
-# committed manifest. Never a signing key here: the services validate Cognito's RS256 tokens
-# against the issuer's metadata.
-kube create configmap auth-config -n agenticshop "--from-literal=Auth__Issuer=$authIssuer" "--from-literal=Auth__ClientId=$authClientId" --dry-run=client -o yaml | kube apply -f -
 
 # Generated on the first run and kept in the cluster; later runs reuse them.
 $passwords = Get-KubeSecret "database-passwords"
@@ -120,11 +122,11 @@ Set-KubeSecret "ordering-secret" @{
   RabbitMq__Url               = $broker
 }
 
-Write-Host "`n== 3/7 Logging agent"
+Write-Host "`n== 3/6 Logging agent"
 Publish-Manifest "logging.yaml"
 kube rollout status daemonset/fluent-bit -n logging --timeout=180s
 
-Write-Host "`n== 4/7 Databases and roles on RDS"
+Write-Host "`n== 4/6 Databases and roles on RDS"
 $masterJson = & aws secretsmanager get-secret-value --secret-id $masterSecret --region $region --query SecretString --output text
 Assert-Ok "reading the RDS master password"
 $master = $masterJson | ConvertFrom-Json
@@ -141,18 +143,22 @@ finally {
   kube delete secret rds-master -n agenticshop --ignore-not-found
 }
 
-Write-Host "`n== 5/7 RabbitMQ"
+Write-Host "`n== 5/6 RabbitMQ"
 Publish-Manifest "rabbitmq.yaml"
 kube rollout status statefulset/rabbitmq -n agenticshop --timeout=300s
 
-Write-Host "`n== 6/7 Migrations"
-kube delete job catalog-migration stock-migration ordering-migration -n agenticshop --ignore-not-found
-Publish-Manifest "migration-jobs.yaml"
-"catalog", "stock", "ordering" | ForEach-Object { Wait-Job "$_-migration" }
-
-Write-Host "`n== 7/7 Services"
-"catalog", "stock", "ordering" | ForEach-Object { Publish-Manifest "$_.yaml" }
-"catalog", "stock", "ordering" | ForEach-Object { kube rollout status "deployment/$_" -n agenticshop --timeout=180s }
+Write-Host "`n== 6/6 App release (Helm): migration hooks, then services"
+# Cognito's issuer/client id come from the deploy/aws Terraform outputs (they survive a platform
+# destroy); the chart renders auth-config from them. Never a signing key: the services validate
+# Cognito's RS256 tokens against the issuer's metadata. Registry and tag are passed at deploy time
+# so no account id or stale default is ever committed in values-aws.yaml. The migration hooks run
+# to completion before the Deployments apply; --rollback-on-failure returns a failed rollout to the previous release.
+& $helm upgrade --install agenticshop deploy/helm/agenticshop -n agenticshop `
+  -f deploy/helm/agenticshop/values-aws.yaml `
+  --set-string image.registry=$registry/ --set-string image.tag=$Tag `
+  --set-string auth.issuer=$authIssuer --set-string auth.clientId=$authClientId `
+  --rollback-on-failure --timeout 10m
+Assert-Ok "helm upgrade"
 
 Write-Host "`nDeploy complete."
 kube get pods -n agenticshop -o wide
