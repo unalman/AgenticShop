@@ -32,6 +32,8 @@ Everything here describes the verified current state.
 | Health | ASP.NET Core health checks (framework) + `…HealthChecks.EntityFrameworkCore` for the database check | 11.0.x / 11.0.0 |
 | Containers | Docker / Compose | 29.9.2 / 5.6.1 |
 | App packaging | Helm chart `deploy/helm/agenticshop` — kind and AWS values; the platform stays raw manifests | 4.3.3 |
+| Ingress (kind) | ingress-nginx, official provider manifest applied by `deploy/kind/deploy.ps1` | controller-v1.15.1 |
+| Ingress (EKS) | AWS Load Balancer Controller, official `eks` chart installed by `deploy/eks/deploy.ps1`; internet-facing ALB | chart 3.8.0 / v3.8.0 |
 | Service images | `mcr.microsoft.com/dotnet/sdk` (build) → `…/aspnet` (runtime). One Dockerfile for all three services, parameterised by project name; tags float the minor | 11.0 |
 | Test DB / host | `Testcontainers.PostgreSql` + `Testcontainers.RabbitMQ` / `Mvc.Testing` | 4.15.0 / 11.0.0 |
 | Tests | xunit + FluentAssertions | 2.9.3 / 8.11.0 |
@@ -51,6 +53,8 @@ file; when the two disagree, the build file is right and this document is stale.
 | `docker-compose.yml` | the `postgres:17-alpine` and `rabbitmq:4-alpine` images |
 | `docker/Dockerfile.service` | the `DOTNET_SDK_TAG` / `DOTNET_RUNTIME_TAG` defaults, the `curl` a healthcheck needs, and the explicit `USER app` |
 | `.github/workflows/ci.yml` | the Helm version the render gate installs — matched to the one the deploy scripts are verified against |
+| `deploy/kind/deploy.ps1` | the ingress-nginx manifest URL, tag-pinned (`controller-v1.15.1`) |
+| `deploy/eks/deploy.ps1` + `deploy/aws/platform/lb_controller.tf` | the LB controller chart version (`--version 3.8.0`) and the matching official IAM policy JSON — bump the two together |
 
 Change a version in its pinning file and update §1 in the same commit.
 

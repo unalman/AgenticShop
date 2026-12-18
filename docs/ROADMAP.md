@@ -393,8 +393,8 @@ priority: Phase 4 (Kubernetes) is next.
 ## Phase 4 — Platform
 
 **Started 2026-12-02 with Kubernetes — the MVP target.** Raw manifests to a local kind cluster first;
-**Helm done (2026-12-18, Kustomize deliberately not adopted)**; a real ingress, YARP, mTLS and
-load/chaos follow.
+**Helm done (2026-12-18, Kustomize deliberately not adopted)**; **a real ingress done (2026-12-18)**;
+YARP, mTLS, load/chaos and TLS-behind-a-domain follow.
 
 - Kubernetes: **kind leg complete, AWS leg verified; Helm done (2026-12-18)** — the platform
   (PostgreSQL — one instance, three databases, per-service non-superuser roles — RabbitMQ, namespaces,
@@ -402,13 +402,23 @@ load/chaos follow.
   kind and AWS values: three Deployments/Services and the migration Jobs as pre-install/upgrade/rollback
   hooks (the services run Production; §4.4 confines `MigrateAsync` to Development, so the schema is
   applied explicitly via EF migration bundles). NodePort access on kind, ClusterIP on EKS, deployed
-  from the images CI publishes. Deploy, smoke and a rollback proof verified on kind; the EKS leg runs
-  the same chart, verified live the next time the platform is up. Kustomize deliberately not adopted
-  (`DECISIONS.md` → "Helm for the app release"); a real ingress is still to come
+  from the images CI publishes. Deploy, smoke and a rollback proof verified on kind; the EKS leg ran
+  the same chart, verified live 2026-12-18. Kustomize deliberately not adopted
+  (`DECISIONS.md` → "Helm for the app release")
+- Ingress: **done 2026-12-18** — one `Ingress` in the chart
+  (`DECISIONS.md` → "A real ingress: nginx on kind, an internet-facing ALB on EKS"). kind routes
+  `catalog.localhost` / `stock.localhost` / `ordering.localhost` through ingress-nginx on host port 80
+  (NodePorts 5081-5083 stay as the side door); EKS routes the three `/api/v1/...` prefixes through one
+  internet-facing ALB from the AWS Load Balancer Controller, whose Pod Identity role is Terraform's and
+  whose installation is a deploy-script step. `/health` stays cluster-internal. **TLS is deferred until
+  a domain exists**, so both listeners are HTTP. The kind leg is verified; the ALB leg is script- and
+  Terraform-ready and runs the next time the platform is applied
 - AWS: **step 1 applied (2026-12-15)** — Terraform in `deploy/aws/` for a monthly budget alert and the
   ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
   its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order
-  settled end to end there. Nothing is reachable from the internet
+  settled end to end there. **Since the ingress task the three APIs are reachable from the internet**
+  over the ALB — every route answers 401 without a Cognito token, and Catalog reads are public by
+  design; that exposure is the decision recorded above, not an oversight
 - CloudWatch logging: **applied 2026-12-17** — JSON logs outside Development
   (`ServiceLogging.WriteToServiceConsole`), a Fluent Bit DaemonSet (`deploy/eks/logging.yaml`), and
   Terraform for the log group, Pod Identity role, error metric filter, SNS alarms and a dashboard

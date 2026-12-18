@@ -105,6 +105,17 @@ jobs:
           fi
           grep -q 'agenticshop/catalog:local' kind-rendered.yaml
           grep -q 'agenticshop/catalog:ci-render' aws-rendered.yaml
+          # The Ingress is the front door: kind host-based through nginx, AWS path-based through an
+          # internet-facing ALB. A values edit that silently drops one shape fails here, not at deploy.
+          grep -q 'ingressClassName: nginx' kind-rendered.yaml
+          grep -q 'host: catalog.localhost' kind-rendered.yaml
+          grep -q 'ingressClassName: alb' aws-rendered.yaml
+          grep -q 'alb.ingress.kubernetes.io/scheme: internet-facing' aws-rendered.yaml
+          grep -q 'path: /api/v1/products' aws-rendered.yaml
+          if grep -q 'localhost' aws-rendered.yaml; then
+            echo "a kind-only host leaked into the AWS render" >&2
+            exit 1
+          fi
 
       # A broken docker/Dockerfile.service or Dockerfile.migrations now fails CI: the publish job
       # below builds both on every push to main. Pull requests still build no images — that part of

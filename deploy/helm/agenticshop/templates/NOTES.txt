@@ -1,10 +1,16 @@
 AgenticShop app release {{ .Chart.Version }} installed as "{{ .Release.Name }}" in {{ .Release.Namespace }}.
 
 {{ if .Values.auth.fromConfigMap -}}
-Access: nothing is exposed to the internet. Tunnel through the Kubernetes API:
+Access: one internet-facing ALB, HTTP:80 (TLS awaits a domain). The APIs require Cognito tokens;
+Catalog reads are public by design. Get the address once the controller provisions the ALB:
+  kubectl get ingress agenticshop -n {{ .Release.Namespace }}   # ADDRESS column = the ALB DNS name
+  http://<ADDRESS>/api/v1/products | /api/v1/stock | /api/v1/orders
+Or bypass the ingress entirely:
   kubectl port-forward -n {{ .Release.Namespace }} service/catalog 6081:8080   (stock 6082, ordering 6083)
 {{- else -}}
-Access: host ports 5081 (catalog), 5082 (stock), 5083 (ordering) via kind's NodePort mappings.
+Access: ingress-nginx on host port 80 — http://catalog.localhost/api/v1/products (stock.localhost,
+ordering.localhost); *.localhost resolves to 127.0.0.1. The NodePort side door still works on host
+ports 5081 (catalog), 5082 (stock), 5083 (ordering).
 {{- end }}
 
 History:  helm history {{ .Release.Name }} -n {{ .Release.Namespace }}

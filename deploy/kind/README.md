@@ -13,13 +13,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/deploy.ps1   # b
 powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/smoke.ps1    # end-to-end order flow
 ```
 
-`deploy.ps1` is idempotent: it creates the cluster if absent, rebuilds and reloads the images, applies
-the platform raw, then `helm upgrade --install`s the app release — migration hooks complete before the
-Deployments apply, and `--rollback-on-failure` returns a failed rollout to the previous release.
-Teardown: `kind delete cluster --name agenticshop`.
+`deploy.ps1` is idempotent: it creates the cluster if absent, installs ingress-nginx, rebuilds and
+reloads the images, applies the platform raw, then `helm upgrade --install`s the app release —
+migration hooks complete before the Deployments apply, and `--rollback-on-failure` returns a failed
+rollout to the previous release. Teardown: `kind delete cluster --name agenticshop`.
 
-Services reach the host on the same ports compose uses — **5081 Catalog, 5082 Stock, 5083 Ordering** —
-so `http/*.http` works unchanged.
+The front door is the ingress: **`http://catalog.localhost/api/v1/products`** (also `stock.localhost`,
+`ordering.localhost`) — `*.localhost` resolves to 127.0.0.1 on Windows 10+ and Linux, so no hosts-file
+edits; ingress-nginx routes by the Host header. The NodePort side door still works: services reach the
+host on the same ports compose uses — **5081 Catalog, 5082 Stock, 5083 Ordering** — so `http/*.http`
+works unchanged. Port mappings apply only at cluster creation, so a cluster made before the ingress
+must be deleted once to gain host port 80.
 
 ## What is deployed
 
@@ -29,13 +33,15 @@ so `http/*.http` works unchanged.
 | RabbitMQ | StatefulSet + PVC | durable queues survive a restart; no management plugin |
 | Catalog / Stock / Ordering | Deployment + NodePort Service | stateless APIs; state lives in Postgres |
 | per-service migration | Job as a Helm hook | applies the schema before the service starts; re-runs idempotently on upgrade and rollback |
+| ingress-nginx | upstream Deployment + Service, applied by `deploy.ps1` | the front door for `<service>.localhost`; not part of the app release, so it survives a `helm rollback` |
+| the front door | Ingress in the Helm chart | routes `catalog.localhost` / `stock.localhost` / `ordering.localhost` to the three Services |
 
 ## The app release is Helm-managed
 
 `deploy/helm/agenticshop` (here `values-kind.yaml`, on EKS `values-aws.yaml`) owns the three
-Deployments, Services and migration hooks. The platform above stays raw for two reasons: hooks run
-*before* the release's main resources, so Postgres and RabbitMQ must already be up; and secrets never
-enter Helm's release metadata. Release history and rollback:
+Deployments, Services, migration hooks and the Ingress. The platform above stays raw for two reasons:
+hooks run *before* the release's main resources, so Postgres and RabbitMQ must already be up; and
+secrets never enter Helm's release metadata. Release history and rollback:
 
 ```powershell
 helm history agenticshop -n agenticshop
@@ -84,8 +90,10 @@ of rotation for an outage it can partially survive (reads and 202 placements sti
 stays an operator signal.
 
 **NodePort + extraPortMappings.** A kind node is a container, so a NodePort inside it is not reachable from
-the host. `kind-config.yaml` maps host 5081-5083 → node 30081-30083. Each Service is `type: NodePort`, giving
-both cluster DNS and host access.
+the host. `kind-config.yaml` maps host 5081-5083 → node 30081-30083, and host 80 → node 80 where
+ingress-nginx listens via `hostPort`. Each Service is `type: NodePort`, giving both cluster DNS and host
+access. 443 is deliberately unmapped — TLS is deferred until a domain exists. Mappings apply only at
+cluster creation, so a cluster predating the port-80 entry must be deleted once.
 
 ## Authentication
 
@@ -108,5 +116,5 @@ database.
 
 ## What this MVP deliberately does not have
 
-No ingress controller, no YARP gateway, no mTLS, no TLS. One Postgres instance, not three.
-`AllowedHosts` is still `*`. These are the next Phase 4 steps.
+No YARP gateway, no mTLS, no TLS (the ingress is HTTP-only until a domain exists). One Postgres
+instance, not three. `AllowedHosts` is still `*`. These are the next Phase 4 steps.

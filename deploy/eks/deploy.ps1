@@ -6,8 +6,9 @@
 # no default — a stale default once pointed at an image without authentication.
 #
 # Needs: AWS_PROFILE set and signed in, the "agenticshop-aws" kubectl context, helm, images in ECR.
-# Order: namespace -> secrets -> logging agent -> databases -> RabbitMQ -> app release (Helm).
-# The logging agent starts before the migration hooks so their output is captured too.
+# Order: namespace -> secrets -> logging agent -> databases -> RabbitMQ -> LB controller -> app
+# release (Helm). The logging agent starts before the migration hooks so their output is captured
+# too; the controller starts before the release so the Ingress it renders can reconcile at once.
 param([string]$Tag)
 
 $ErrorActionPreference = "Stop"
@@ -84,15 +85,16 @@ function Wait-Job($name) {
   }
 }
 
-Write-Host "`n== 1/6 Reading addresses from Terraform"
+Write-Host "`n== 1/7 Reading addresses from Terraform"
 $registry = Read-Output $aws "registry"
 $databaseHost = Read-Output (Join-Path $aws "platform") "database_host"
 $masterSecret = Read-Output (Join-Path $aws "platform") "database_master_secret_arn"
+$vpcId = Read-Output (Join-Path $aws "platform") "vpc_id"
 $region = Read-Output $aws "region"
 $authIssuer = Read-Output $aws "auth_issuer"
 $authClientId = Read-Output $aws "auth_client_id"
 
-Write-Host "`n== 2/6 Namespace, disk type and secrets"
+Write-Host "`n== 2/7 Namespace, disk type and secrets"
 Publish-Manifest "namespace.yaml"
 Publish-Manifest "storage-class.yaml"
 
@@ -122,11 +124,11 @@ Set-KubeSecret "ordering-secret" @{
   RabbitMq__Url               = $broker
 }
 
-Write-Host "`n== 3/6 Logging agent"
+Write-Host "`n== 3/7 Logging agent"
 Publish-Manifest "logging.yaml"
 kube rollout status daemonset/fluent-bit -n logging --timeout=180s
 
-Write-Host "`n== 4/6 Databases and roles on RDS"
+Write-Host "`n== 4/7 Databases and roles on RDS"
 $masterJson = & aws secretsmanager get-secret-value --secret-id $masterSecret --region $region --query SecretString --output text
 Assert-Ok "reading the RDS master password"
 $master = $masterJson | ConvertFrom-Json
@@ -143,11 +145,28 @@ finally {
   kube delete secret rds-master -n agenticshop --ignore-not-found
 }
 
-Write-Host "`n== 5/6 RabbitMQ"
+Write-Host "`n== 5/7 RabbitMQ"
 Publish-Manifest "rabbitmq.yaml"
 kube rollout status statefulset/rabbitmq -n agenticshop --timeout=300s
 
-Write-Host "`n== 6/6 App release (Helm): migration hooks, then services"
+Write-Host "`n== 6/7 AWS Load Balancer Controller"
+# The controller provisions the ALB the app release's Ingress asks for. Installed from its official
+# chart (aws.github.io/eks-charts), version pinned to the IAM policy Terraform attaches
+# (lb_controller.tf re-fetches the policy when this version is bumped — the two must move together).
+# Credentials come from the Pod Identity association, not from annotations: the chart creates the
+# service account, Terraform binds the role to its exact namespace/name.
+& $helm repo add eks https://aws.github.io/eks-charts --force-update
+Assert-Ok "helm repo add eks"
+& $helm repo update eks
+Assert-Ok "helm repo update eks"
+& $helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller `
+  --version 3.8.0 -n kube-system `
+  --set clusterName=agenticshop --set region=$region --set vpcId=$vpcId `
+  --wait --timeout 5m
+Assert-Ok "helm upgrade aws-load-balancer-controller"
+kube rollout status deployment/aws-load-balancer-controller -n kube-system --timeout=180s
+
+Write-Host "`n== 7/7 App release (Helm): migration hooks, then services"
 # Cognito's issuer/client id come from the deploy/aws Terraform outputs (they survive a platform
 # destroy); the chart renders auth-config from them. Never a signing key: the services validate
 # Cognito's RS256 tokens against the issuer's metadata. Registry and tag are passed at deploy time
@@ -160,5 +179,21 @@ Write-Host "`n== 6/6 App release (Helm): migration hooks, then services"
   --rollback-on-failure --timeout 10m
 Assert-Ok "helm upgrade"
 
+# The controller provisions the ALB asynchronously; the Ingress ADDRESS stays empty until it is up.
+# Poll the observed state instead of sleeping a guessed duration.
+Write-Host "`nWaiting for the ALB address on the Ingress (up to 5 minutes)..."
+$address = ""
+for ($i = 0; $i -lt 30 -and -not $address; $i++) {
+  $address = kube get ingress agenticshop -n agenticshop -o jsonpath="{.status.loadBalancer.ingress[0].hostname}" 2>$null
+  if (-not $address) { Start-Sleep -Seconds 10 }
+}
+
 Write-Host "`nDeploy complete."
+if ($address) {
+  Write-Host "ALB:       http://$address/api/v1/products   (stock: /api/v1/stock, ordering: /api/v1/orders)"
+  Write-Host "           Catalog reads are public; everything else needs a Cognito token. HTTP only - TLS awaits a domain."
+}
+else {
+  Write-Host "ALB address not populated yet. Check: kubectl --context agenticshop-aws describe ingress agenticshop -n agenticshop"
+}
 kube get pods -n agenticshop -o wide

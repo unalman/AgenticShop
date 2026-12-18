@@ -1,0 +1,61 @@
+{{/*
+One front door per environment, in the two shapes DNS allows:
+- hosts set (kind): one rule per service, host-based — catalog.localhost and friends resolve to
+  127.0.0.1 on Windows 10+ and Linux, so no hosts-file edits; ingress-nginx routes by Host header.
+- hosts empty (EKS): one rule with no host, path-based — the three /api/v1 prefixes are disjoint
+  (verified against the endpoint groups), so one internet-facing ALB can split them. /health is
+  deliberately not routed: it is identical in all three services and stays cluster-internal.
+The AWS LB Controller reads its configuration from the annotations (scheme, target type).
+*/}}
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: agenticshop
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    {{- if .Values.ingress.hosts }}
+    {{- range $name := list "catalog" "stock" "ordering" }}
+    - host: {{ index $.Values.ingress.hosts $name }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port:
+                  number: 8080
+    {{- end }}
+    {{- else }}
+    - http:
+        paths:
+          - path: /api/v1/products
+            pathType: Prefix
+            backend:
+              service:
+                name: catalog
+                port:
+                  number: 8080
+          - path: /api/v1/stock
+            pathType: Prefix
+            backend:
+              service:
+                name: stock
+                port:
+                  number: 8080
+          - path: /api/v1/orders
+            pathType: Prefix
+            backend:
+              service:
+                name: ordering
+                port:
+                  number: 8080
+    {{- end }}
+{{- end }}

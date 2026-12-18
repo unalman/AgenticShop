@@ -28,3 +28,14 @@ services:
     nodePort: null
   ordering:
     nodePort: null
+
+ingress:
+  # false renders no Ingress; the environment files turn it on.
+  enabled: false
+  className: ""
+  # Extra annotations on the Ingress object. The AWS LB Controller reads its whole configuration
+  # from these (scheme, target type); nginx needs none here.
+  annotations: {}
+  # Per-service hosts pick the routing shape: hosts present (kind) -> one host-based rule per
+  # service; hosts empty (EKS) -> one path-based rule over the fixed /api/v1 prefixes.
+  hosts: {}

@@ -35,15 +35,55 @@ $services = @(
   @{ Name = "ordering"; Project = "AgenticShop.Ordering" }
 )
 
-# 1. Cluster (idempotent — kind errors if it exists, so check first).
+# 1. Cluster (idempotent — kind errors if it exists, so check first). With no clusters at all,
+#    `kind get clusters` writes to stderr, and under $ErrorActionPreference = "Stop" a redirected
+#    stderr line becomes a terminating error — so the check runs with the preference relaxed.
+$ErrorActionPreference = "Continue"
 $existing = & $kind get clusters 2>$null
+$ErrorActionPreference = "Stop"
 if ($existing -notcontains $cluster) {
   & $kind create cluster --name $cluster --config deploy/kind/kind-config.yaml
 }
 kubectl config use-context "kind-$cluster" | Out-Null
 kubectl wait --for=condition=Ready node/"$cluster-control-plane" --timeout=180s | Out-Null
 
-# 2. Build and load the six images (migration bundle + service, per project).
+# 2. Ingress controller: ingress-nginx, the kind project's documented choice, from its official
+#    provider manifest (controller binds node ports 80/443 via hostPort; kind-config maps host 80).
+#    The admission webhook has failurePolicy Fail, so an Ingress apply before its certificate is
+#    patched would be REJECTED, not queued. The admission Jobs carry ttlSecondsAfterFinished: 0 —
+#    they are deleted the moment they finish, success or failure — so waiting on the Jobs races and
+#    "not found" proves nothing. The deterministic guard tests the behaviour that matters: a
+#    server-side dry-run of a canary Ingress only passes once the webhook can actually answer.
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/kind/deploy.yaml
+kubectl rollout status deployment/ingress-nginx-controller -n ingress-nginx --timeout=180s
+$canary = @'
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: webhook-canary
+  namespace: default
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: canary.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: none
+                port:
+                  number: 80
+'@
+$webhookReady = $false
+for ($i = 0; $i -lt 36 -and -not $webhookReady; $i++) {
+  $canary | kubectl apply --dry-run=server -f - 2>$null | Out-Null
+  if ($LASTEXITCODE -eq 0) { $webhookReady = $true } else { Start-Sleep -Seconds 5 }
+}
+if (-not $webhookReady) { throw "the ingress-nginx admission webhook never became ready" }
+
+# 3. Build and load the six images (migration bundle + service, per project).
 foreach ($s in $services) {
   docker build -f docker/Dockerfile.migrations --build-arg SERVICE=$($s.Project) -t "agenticshop/$($s.Name)-migrations:local" .
   docker build -f docker/Dockerfile.service    --build-arg SERVICE=$($s.Project) -t "agenticshop/$($s.Name):local" .
@@ -51,7 +91,7 @@ foreach ($s in $services) {
 $images = $services | ForEach-Object { "agenticshop/$($_.Name)-migrations:local"; "agenticshop/$($_.Name):local" }
 & $kind load docker-image @images --name $cluster
 
-# 3. Namespace, the placeholder Secrets, then Postgres (init ConfigMap generated from the
+# 4. Namespace, the placeholder Secrets, then Postgres (init ConfigMap generated from the
 #    single-source script). The Secrets stay raw: the chart never templates one.
 kubectl apply -f deploy/kind/namespace.yaml
 kubectl apply -f deploy/kind/secrets.yaml
@@ -59,11 +99,11 @@ kubectl create configmap postgres-init --from-file=10-init-dbs.sh=docker/postgre
 kubectl apply -f deploy/kind/postgres.yaml
 kubectl rollout status statefulset/postgres -n agenticshop --timeout=180s
 
-# 4. RabbitMQ.
+# 5. RabbitMQ.
 kubectl apply -f deploy/kind/rabbitmq.yaml
 kubectl rollout status statefulset/rabbitmq -n agenticshop --timeout=180s
 
-# 5. The app release. Helm runs the migration hooks to completion before the Deployments apply,
+# 6. The app release. Helm runs the migration hooks to completion before the Deployments apply,
 #    and --rollback-on-failure returns a failed rollout to the previous release. The $services list above is
 #    still what gets built and loaded; the chart owns the Kubernetes objects now.
 & $helm upgrade --install agenticshop deploy/helm/agenticshop -n agenticshop `
@@ -71,6 +111,8 @@ kubectl rollout status statefulset/rabbitmq -n agenticshop --timeout=180s
 if ($LASTEXITCODE -ne 0) { throw "helm upgrade failed (exit code $LASTEXITCODE)" }
 
 Write-Host ""
-Write-Host "Deploy complete. Services on host ports 5081 (catalog), 5082 (stock), 5083 (ordering)."
+Write-Host "Deploy complete."
+Write-Host "Ingress:     http://catalog.localhost/api/v1/products (stock.localhost, ordering.localhost)"
+Write-Host "NodePorts:   host ports 5081 (catalog), 5082 (stock), 5083 (ordering)"
 Write-Host "Smoke test:  powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/smoke.ps1"
 Write-Host "Teardown:    & '$kind' delete cluster --name $cluster"

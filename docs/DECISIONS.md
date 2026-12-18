@@ -330,8 +330,67 @@ not a deploy.
 **Status.** Verified on kind 2026-12-18: deploy + `SMOKE OK`; upgrade `local → roll-a → roll-b` with
 the running pods' images asserted at each step; `helm rollback` to the `roll-a` revision returned the
 pods to `roll-a` and smoked green; two consecutive same-tag deploys succeeded (revisions 5 and 6).
-The EKS leg is script-ready and renders correctly, but **not verified live** — the platform is
-destroyed between sessions; its deploy + smoke + rollback run the next time the owner applies it.
+**The EKS leg was verified live the same day** (owner re-applied the platform): `deploy.ps1 -Tag d307143`
+installed revision 1 with the migration hooks completing before the services; smoke passed; an upgrade
+to `c8d9c95` and `helm rollback 1` restored `d307143` with the pre-rollback hooks re-running; smoke
+passed again.
+
+### A real ingress: nginx on kind, an internet-facing ALB on EKS
+
+**Context.** Task 5 (`docs/tasks/05-ingress.md`, 2026-12-18). The MVP had no front door: kind exposed
+three NodePorts, EKS exposed nothing and asked for `kubectl port-forward`. The roadmap's "a real
+ingress" item follows Helm. Two questions were settled with the owner before the spec was written,
+and both took the industry-standard option: **on EKS the APIs become reachable from the internet**
+(an internet-facing ALB), and each environment gets **its own standard controller** rather than one
+tool everywhere.
+
+**Decision.** One `Ingress` named `agenticshop` in the Helm chart (`templates/ingress.yaml`), shaped
+by values: kind renders **host-based** rules (`catalog.localhost` and friends through ingress-nginx,
+the kind project's documented choice); EKS renders **one path-based** rule through the AWS Load
+Balancer Controller — `alb.ingress.kubernetes.io/scheme: internet-facing`, `target-type: ip`, class
+`alb`. The split follows the three disjoint route prefixes (`/api/v1/products|stock|orders`); the
+controllers are installed by the **scripts** (kind: the pinned official provider manifest,
+`controller-v1.15.1`; EKS: the official chart `eks/aws-load-balancer-controller` version 3.8.0), and
+Terraform gains only the controller's **Pod Identity role** (`lb_controller.tf`) plus the
+`kubernetes.io/role/elb = 1` tags the controller discovers ALB subnets by.
+
+**Why internet-facing, and why now.** "Nothing is reachable from the internet" was a consequence of
+having no authentication, not a goal. Task 2 earned the change: every API answers 401 without a
+Cognito token, and Catalog reads — the only anonymous surface — were public by design from the start.
+An internal ALB would have kept the port-forward ritual and taught nothing. The ingress's own smoke
+assertion is the auth pair: `GET /api/v1/products` → 200 without a token, `GET /api/v1/stock/...` → 401.
+
+**The traps, each measured or load-bearing:**
+
+- **Host-vs-path is forced by DNS, not taste.** kind has no DNS name to path-split, and the ALB has
+  no domain to host-split. `*.localhost` resolves to 127.0.0.1 on Windows 10+ and Linux, so the kind
+  hosts need no hosts-file edits; the ALB is reached by its generated DNS name until a domain exists.
+- **`/health` stays off the ingress.** All three services answer on the identical path — a shared
+  front door cannot route it — and publishing liveness/readiness to the internet is not a goal.
+  Probes stay cluster-internal.
+- **TLS is deferred with the domain.** No domain means no ACM/Let's Encrypt certificate, and a
+  self-signed cert teaches nothing the deferred item won't teach better. Listeners are HTTP:80;
+  kind's port 443 mapping was left out on purpose.
+- **The controller's IAM is Pod Identity**, copying the fluent-bit/EBS-CSI shape (`pods.eks.amazonaws.com`
+  principal, association on `kube-system`/`aws-load-balancer-controller`): no OIDC provider resource,
+  no annotations, no keys in the cluster. The policy JSON is the official document for the pinned
+  version, re-fetched — never hand-edited — when the chart is bumped; the two versions move together.
+- **ingress-nginx's admission webhook has `failurePolicy: Fail`**, so the deploy waits for both
+  admission Jobs to complete before the Helm release creates the Ingress; an early apply would be
+  rejected, not queued.
+- **kind's `extraPortMappings` apply only at cluster creation** — a cluster predating the port-80
+  entry must be deleted once. The v1.15.1 provider manifest binds the node's ports via `hostPort`
+  and needs only `kubernetes.io/os: linux`; the `ingress-ready` label older guides required is gone.
+- **Windows PowerShell 5.1 reads BOM-less scripts as ANSI.** A UTF-8 em dash inside a *string*
+  decodes to bytes containing U+201D — which PowerShell treats as a string delimiter — so one
+  decorative dash in a `Write-Host` broke parsing of the whole file. Comments are immune (existing
+  files are full of dashes). Keep deploy-script *strings* ASCII.
+
+**Status.** kind leg verified 2026-12-18 (cluster recreated for the port mapping): ingress-nginx
+rolled out, `catalog.localhost` answers, the 401 pair holds, smoke green. The EKS leg is script- and
+Terraform-ready but **not verified live** — the platform is destroyed between sessions; the ALB
+address, the 200/401 pair over the internet and one authenticated order through it are proven the
+next time the owner applies the platform (plan grows by 3 resources plus the subnet tags).
 
 ---
 

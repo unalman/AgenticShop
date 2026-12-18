@@ -267,7 +267,12 @@ database, and secrets must never enter Helm's release metadata. The services run
 §4.4's Development-only `MigrateAsync` does not apply, so the schema is applied explicitly. Kustomize
 is deliberately not adopted — one tool per problem. **Terraform** — in `deploy/aws/`, for AWS resources
 only. Never commit its state or `terraform.tfvars`, and never `apply` or `destroy` without being asked.
-YARP, mTLS, service discovery and load/chaos testing stay deferred behind it.
+**Ingress** (Task 5) — one `Ingress` in the chart: host-based `<service>.localhost` through
+ingress-nginx on kind, one path-based rule through an **internet-facing ALB** on EKS (AWS Load
+Balancer Controller; its Pod Identity role is Terraform's, its installation is the script's). The
+internet exposure is deliberate and rests on Task 2's auth; `/health` is never routed, and **TLS stays
+deferred until a domain exists** — listeners are HTTP only. YARP, mTLS, service discovery and
+load/chaos testing stay deferred behind it.
 
 **Now permitted, because the owner lifted it for Task 2 (2026-12-17): authentication / authorization.**
 Cognito issues tokens; JWT bearer is configured once in `AgenticShop.Shared/Authentication`

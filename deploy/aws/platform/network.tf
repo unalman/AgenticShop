@@ -37,6 +37,8 @@ resource "aws_internet_gateway" "main" {
 # Nodes sit here, not in private subnets, only to avoid paying for a NAT gateway: they need a way out
 # to pull images. A public address does not make a node reachable; its security group decides that.
 # Production would use private subnets with a NAT gateway.
+# The elb tag is the AWS Load Balancer Controller's subnet discovery: it places internet-facing
+# ALBs only in subnets tagged kubernetes.io/role/elb=1, and fails the Ingress reconcile without one.
 resource "aws_subnet" "public" {
   for_each = local.zones
 
@@ -45,7 +47,10 @@ resource "aws_subnet" "public" {
   cidr_block              = cidrsubnet(var.vpc_cidr, 4, each.value)
   map_public_ip_on_launch = true
 
-  tags = { Name = "agenticshop-public-${each.key}" }
+  tags = {
+    Name                     = "agenticshop-public-${each.key}"
+    "kubernetes.io/role/elb" = "1"
+  }
 }
 
 # This route is the whole difference between a public and a private subnet.

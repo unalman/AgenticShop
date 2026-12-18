@@ -5,13 +5,20 @@
 # for an MVP test; it is untainted after creation so it also schedules workloads (see deploy/kind/README).
 #
 # extraPortMappings publish the three services' NodePorts on the host's 5081-5083 — the same ports
-# docker-compose and launchSettings use, so http/*.http works unchanged against the cluster. A kind
-# node is a container, so a NodePort inside it is not reachable from the host without this mapping.
+# docker-compose and launchSettings use, so http/*.http works unchanged against the cluster — and
+# port 80, where the ingress-nginx controller listens on the node (hostPort in its manifest), for
+# http://catalog.localhost and friends. A kind node is a container, so neither is reachable from
+# the host without this mapping. Mappings apply only at cluster creation: a cluster made before
+# the port-80 entry must be deleted once (kind delete cluster --name agenticshop) to gain it.
+# 443 is deliberately unmapped — TLS is deferred until a domain exists (docs/tasks/05-ingress.md).
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
     extraPortMappings:
+      - containerPort: 80
+        hostPort: 80
+        protocol: TCP
       - containerPort: 30081
         hostPort: 5081
         protocol: TCP

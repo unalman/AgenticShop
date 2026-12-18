@@ -10,3 +10,13 @@ services:
     nodePort: 30082
   ordering:
     nodePort: 30083
+
+# Host-based routing through ingress-nginx (host port 80, mapped in kind-config.yaml).
+# *.localhost resolves to 127.0.0.1 on Windows 10+ and Linux — no hosts-file edits.
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    catalog: catalog.localhost
+    stock: stock.localhost
+    ordering: ordering.localhost
