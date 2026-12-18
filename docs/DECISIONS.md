@@ -276,8 +276,14 @@ there is usually nothing to deploy to), changing the tag retention, vulnerabilit
 caching, multi-architecture images.
 
 **Status.** Code written and verified locally 2026-12-17 (`terraform plan`, `actionlint`, local
-builds of all six images, the tag-exists logic against a stubbed `aws`); **not applied** — the owner
-runs `terraform apply` and `gh secret set`. The OIDC login itself cannot be verified before that.
+builds of all six images, the tag-exists logic against a stubbed `aws`). **Applied 2026-12-18** —
+the owner ran plan/apply and set `AWS_PUBLISH_ROLE_ARN`. The first attempt failed quietly on
+expired credentials in that terminal (the provider fell through to EC2 IMDS, which is the symptom
+of an empty credential chain, not a network fault), and `gh secret set --body (terraform output …)`
+before apply yields an empty body — the order that works is apply, then output, then the secret.
+Verified live on two consecutive `main` runs (`b3d5104`, `87e692e`): the OIDC login succeeded and
+all six repositories carry both tags. `b3d5104` was then deployed to the recreated platform and the
+smoke settled an order with a real Cognito token — the chain CI → ECR → EKS is measured, not assumed.
 
 ---
 

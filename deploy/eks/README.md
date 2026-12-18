@@ -15,10 +15,12 @@ script stops at once, before any AWS or kubectl call. ECR's lifecycle keeps the 
 tagged images** per repository, so only the five newest published commits can be deployed; an older
 tag is gone and must be rebuilt by hand ([`../aws/README.md`](../aws/README.md) §4).
 
-Delete the namespace **before** `terraform destroy`, or RabbitMQ's disk is left behind and billed:
+Delete the namespaces **before** `terraform destroy`, or RabbitMQ's disk is left behind and billed
+(the `logging` namespace has no disk, but its DaemonSet should go while the cluster can still delete
+it cleanly):
 
 ```powershell
-kubectl --context agenticshop-aws delete namespace agenticshop
+kubectl --context agenticshop-aws delete namespace agenticshop logging
 ```
 
 ## What differs from `deploy/kind`
@@ -52,7 +54,11 @@ validate Cognito's RS256 tokens against the issuer's metadata.
 first 7 characters; `git rev-parse --short HEAD` names the newest one. Images tagged `488ce10`
 predate authentication — never deploy them. `smoke.ps1` creates a temporary Cognito user with a random password, adds it to `admin`,
 signs it in with `admin-initiate-auth`, sends the access token, and deletes the user in `finally` —
-also after a failure. Neither the token nor the password is printed.
+also after a failure. Neither the token nor the password is printed. A completed run also deletes
+the rows it created — product, stock, order and the outbox/inbox records the message flow left
+behind — through a short-lived `postgres:17-alpine` pod that mounts the services' own database
+secrets and deletes as each service's role. A run that fails partway cannot know all its ids, so it
+warns instead of guessing.
 
 ## Finding a failed request
 

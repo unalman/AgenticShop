@@ -82,7 +82,10 @@ Mint a token for manual requests (`http/*.http`):
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/new-dev-token.ps1 -Admin
 ```
 
-`smoke.ps1` mints its own admin token when `-Token` is absent.
+`smoke.ps1` mints its own admin token when `-Token` is absent, and ends by emitting the ids it
+created (`ProductId`, `OrderId`, `IdempotencyKey`) as its only output-stream object — the EKS smoke
+captures that object to delete its rows afterwards; a standalone kind run leaves them in the local
+database.
 
 ## What this MVP deliberately does not have
 

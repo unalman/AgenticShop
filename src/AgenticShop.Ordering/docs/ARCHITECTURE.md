@@ -444,13 +444,15 @@ Still unexercised, and named so nobody assumes otherwise:
   reset sequences is still untested territory.
 - **Real cross-service integration.** Every automated test fakes the Catalog client, and the two
   messaging suites stop at the broker — each publishes what the other service's consumer would, rather
-  than running it. The three-host path is covered by `http/ordering.http` run by hand, not by CI.
-  Consumer-driven contract tests are Phase 3.
-- **Reconciliation as a process.** Nothing drives a settled order forward or notices one that never
-  settled. The residual is not `PartiallyConfirmed` — no path can write that status any more — but an
-  order left `Pending` because its outcome never arrived, which `status = 'Pending' AND
-  updated_at_utc IS NULL` finds. An expiry worker is what would close it — a saga would not, and is
-  removed from the plan (**O22**): there is one step to settle, not several to orchestrate. Phase 3.
+  than running it. The three-host path is covered by `http/ordering.http` and the deploy smokes, run by
+  hand, not by CI. Consumer-driven contract tests landed in Phase 3 as two-sided independent assertions
+  (2026-12-02) — they pin the wire format from both sides, not a live three-host run.
+- **Reconciliation as a process.** Nothing drives a settled order forward. One that never settled is no
+  longer unnoticed: the order-timeout worker (**O24**, Phase 3) re-offers it under a new message id
+  after an age-multiple threshold, bounded. The residual is not `PartiallyConfirmed` — no path can write
+  that status any more — but an order that exhausted its re-offers and stays `Pending` for an operator,
+  which `status = 'Pending' AND updated_at_utc IS NULL` finds. A saga would not close it and is removed
+  from the plan (**O22**): there is one step to settle, not several to orchestrate.
 
 Idempotent placement was on this list until Phase 1 closed it; a stranded claim is the smaller
 residual that replaced it, and it is in `KNOWN-ISSUES.md`. Resilience was on it too, and Phase 1

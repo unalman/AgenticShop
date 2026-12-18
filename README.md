@@ -189,7 +189,7 @@ needed the first time or after changing the model.
 
 ```powershell
 dotnet build
-dotnet test                                               # everything — 426 tests
+dotnet test                                               # everything — 642 tests
 dotnet test tests/AgenticShop.Catalog.UnitTests           # fast, no Docker needed
 dotnet test tests/AgenticShop.Stock.UnitTests             # fast, no Docker needed
 dotnet test tests/AgenticShop.Ordering.UnitTests          # fast, no Docker needed
@@ -251,11 +251,12 @@ evidence. What follows is the shape of it, so the code reads consistently across
   validated *after* `Build()`, because reading it eagerly freezes it before a host applies its
   configuration overrides — which once caused the integration tests to run silently against a
   developer's own database.
-- `X-Correlation-Id` is accepted on the way in and always echoed, so one request can be traced
-  across all three services. The value is untrusted — it ends up in response headers, the
-  ProblemDetails body and every log line — so an over-long or malformed one is *replaced* with a
-  freshly minted id rather than echoed, and rather than rejecting the request. Catalog and Stock
-  are inbound-only; Ordering forwards it on every outbound call through a `DelegatingHandler`.
+- The correlation id **is the W3C trace id** (`Activity.Current.TraceId`), which ASP.NET Core
+  populates for every request whether or not OpenTelemetry is registered — no parallel id is
+  minted. `X-Correlation-Id` is **response-only**: an inbound value is ignored, so there is
+  nothing to sanitise. One value joins a request across all three services because the trace id
+  propagates as `traceparent` through the instrumentation — the `DelegatingHandler` that used to
+  forward the header was deleted, not replaced.
 - **Catalog-only, not house style:** soft delete (`IsActive` + `HasQueryFilter` +
   `includeInactive`), offset paging, and `numeric(18,2)` money with a `Currency` column. Stock has
   none of these — a silently filtered stock row would read as "no stock", which is more dangerous
@@ -303,8 +304,8 @@ The guards that keep this true:
 - Applications connect with least-privilege roles; the superuser exists only to bootstrap.
 - No `appsettings.json` (non-Development) contains a connection string, and startup fails
   if one is absent — so a real environment must supply `ConnectionStrings__<Service>`
-  through the environment or a secret store. Ordering's two downstream base URLs follow the
-  same rule and are likewise absent from non-Development configuration.
+  through the environment or a secret store. Ordering's downstream base URL follows the
+  same rule and is likewise absent from non-Development configuration.
 - All three `ComposeConfigurationTests` fail if a literal credential appears in the compose file or
   if a port binding stops being loopback-only. The credential check matches an assignment *shape*
   rather than the word `PASSWORD`, because RabbitMQ's canonical variable is `RABBITMQ_DEFAULT_PASS`
@@ -324,7 +325,7 @@ Each phase adds one capability, and only once the previous phase makes it necess
 Three hosts, synchronous HTTP, one database per service, Testcontainers. All three services
 are implemented and verified: at the close of Phase 0, 426 tests, a clean build under
 `TreatWarningsAsErrors`, database isolation 22/22, and the three-host path driven by hand
-through `http/ordering.http`. **The suite is now at 533.**
+through `http/ordering.http`. **The suite is now at 642.**
 
 **Phase 1 — Reliability and observability** *(complete)*
 Shared infrastructure library · idempotency keys on `POST /orders` · retry/circuit-breaker/timeout
@@ -333,11 +334,14 @@ OpenTelemetry distributed tracing in all three · dependency-aware health checks
 `full` compose profile · CI.
 Idempotency keys came first, because retrying without them double-reserves stock — and they closed
 the largest residual the repository had, since a retried `POST /orders` used to create a second order
-and a second set of holds. Note that the HTTP retry now in place does **not** address the contention
+and a second set of holds. Note that the HTTP retry introduced here did **not** address the contention
 burst: Stock's conflict 409 is a normal 4xx and is not retried, so a 40-way burst against 10 units
-still holds only 4. That item belongs to Phase 2. Reserve is also exempt from retry, because a
-retried reserve whose first attempt committed is answered 409 and would be misread as out-of-stock —
-see `src/AgenticShop.Ordering/docs/DECISIONS.md` → O18.
+held only 4. That item belonged to Phase 2, which made reservation asynchronous. Reserve was also
+exempt from retry, because a retried reserve whose first attempt committed is answered 409 and
+would be misread as out-of-stock — an exemption **deleted along with the synchronous reserve call**
+in Phase 2, not merely historical: the pipeline now retries every transient failure, and a future
+outbound write must re-earn the exemption rather than assume it
+(`src/AgenticShop.Ordering/docs/DECISIONS.md` → O18).
 
 Closing the phase also settled the one open defect it owned: a 5xx seen once under parallel load and
 recorded as "most plausibly a PostgreSQL deadlock". It was neither, and it was never rare. Stock's
@@ -399,7 +403,7 @@ finds it is in `docs/KNOWN-ISSUES.md`.
 
 **Phase 3 — Data and scale**
 Dead-letter replay worker (done) · order-timeout worker (done) · read models · consumer-driven
-contract tests · DLQ retention.
+contract tests (done) · DLQ retention.
 
 **Phase 4 — Platform** *(in progress)*
 Kubernetes: the MVP deploys to a local kind cluster (`deploy/kind`). The AWS leg — ECR and a budget

@@ -169,8 +169,8 @@ concurrency conflict on `PUT`.
 Catalog is single-entity CRUD. It does **not** cover: outbound HTTP calls, typed `HttpClient`
 seams, correlation-id propagation, nested request DTOs, multi-entity transactions, compensation,
 sequences, or any contended numeric resource. Ordering has since exercised all of those except a
-sequence — `../../AgenticShop.Ordering/docs/ARCHITECTURE.md` §11 is the canonical list of what
-remains untested anywhere in Phase 0.
+sequence — and gave compensation up again in Phase 2 (**O22**).
+`../../AgenticShop.Ordering/docs/ARCHITECTURE.md` §11 is the canonical list of what remains untested.
 
 Its `xmin` token is proven at the `DbContext` level only (`ConcurrencyTests`, two independent
 units of work) — there is no HTTP-level parallel test, because `Product` has nothing worth

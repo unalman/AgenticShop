@@ -13,7 +13,7 @@ gap · **Low** hygiene · **Info** a trade-off worth knowing.
 
 ### Consistency
 
-**A stranded idempotency claim blocks that key forever.** *Low · Phase 3.*
+**A stranded idempotency claim blocks that key forever.** *Low · deferred.*
 `POST /orders` now requires an `Idempotency-Key` and a repeated key replays the recorded outcome, so
 the largest residual this service had is closed — see "Resolved" below. What replaces it is smaller
 and fails in the safe direction: if the process dies between claiming a key and writing the order,
@@ -23,8 +23,9 @@ notice, and no endpoint can clear it.
 This is deliberate rather than an oversight. Treating an old claim as abandoned would need a clock
 threshold, and two requests could both decide the claim was abandoned and both place — the exact
 failure the key exists to prevent. Refusing blocks one key and can never double-place, so the client
-recovers by choosing a new key. Phase 3's expiry worker is the mechanism that lifts it, and it is the
-same shape of problem as an order stuck `Pending`.
+recovers by choosing a new key. The order-timeout worker (**O24**) shipped in Phase 3 but does not
+lift this: it re-offers stranded *orders*, and a claim with no order behind it is invisible to its
+scan. The residual stands.
 
 The `orderId` extension this item used to point at as a partial comfort is no longer emitted at all —
 nothing writes a row and then fails inside the request, so there is no id to echo. See
@@ -112,20 +113,6 @@ green. Same risk, different line.
 produces one, because producing it needs a real HTTP server returning a bad body — the fakes cannot
 malform a response they never serialise.
 
-**Contract drift with Catalog is invisible.** *Medium · Phase 3.* `CatalogProduct` is declared here,
-deliberately, and deserialisation ignores unknown fields. So Catalog adding a field is safe, and
-Catalog *renaming* one silently yields a default value — a product with no name, which then reaches an
-order line and is written to the database. Nothing on Catalog's side asserts the shape it must send.
-
-`StockReservationSnapshot` went with the client that read it, so Stock's HTTP contract is no longer a
-drift surface at all. The event contracts replaced it as the bigger one, and those *are* guarded in
-both directions: `StockEventContractTests` asserts this service's copy of `StockCommitted` and
-`StockReservationRejected` reads the exact field names Stock's `TheOutcomesSerialiseAsCamelCaseWithNamedEnums`
-pins, and `OrderPlacedContractTests` does the same for `OrderPlaced` against a payload captured from a
-live compose run. Two independent assertions on one wire format, so a rename on either side fails one
-of them naming the field. Consumer-driven contract tests are still Phase 3; Catalog is what they would
-add.
-
 ### Deliberate, not defects
 
 **`xmin` no longer fires over HTTP, but it does fire in the consumer.** The handler's
@@ -156,6 +143,18 @@ Accepted; a sequence would have reintroduced the fixture problem the derived num
 
 Kept for the lesson, not the fix. Findings about shared infrastructure are recorded in
 `../../../docs/KNOWN-ISSUES.md`.
+
+### Contract drift with Catalog was invisible
+
+*Closed 2026-12-02, Phase 3.* `CatalogProduct` is declared here, deliberately, and deserialisation
+ignores unknown fields — so Catalog *renaming* a field used to yield a silent default: a product with
+no name, written to an order line. The two-sided contract tests closed it: Catalog's
+`ProductResponseContractTests` and this service's `CatalogProductContractTests` assert the same shape
+from both sides, so a rename fails the side that moved. The event contracts are guarded the same way —
+`StockEventContractTests` against Stock's `TheOutcomesSerialiseAsCamelCaseWithNamedEnums`, and
+`OrderPlacedContractTests` against a payload captured from a live compose run. `StockReservationSnapshot`
+went with the client that read it, so Stock's HTTP contract is no longer a drift surface at all. See
+`docs/DECISIONS.md` → "Consumer-driven contract tests without a pact broker".
 
 ### A retried `POST /orders` placed a second order and a second set of holds
 

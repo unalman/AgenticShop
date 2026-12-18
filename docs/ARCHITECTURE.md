@@ -249,8 +249,9 @@ which is the correct inward direction.
 A service that calls another service adds a `Clients/` folder holding an interface plus a typed
 `HttpClient` implementation per downstream service. **Catalog and Stock have none**, because neither
 makes an outbound call and Stock's absence is asserted by `LeafServiceBoundaryTests`. Ordering has
-two, plus the consumer-owned response records they deserialise into, a `DelegatingHandler` that
-propagates the correlation id, and the shared send-and-classify plumbing — see
+one — Catalog — plus the response record it deserialises into and the shared send-and-classify
+plumbing. The Stock client went when reservation became asynchronous, and the correlation-id
+`DelegatingHandler` went when tracing landed (§4.8) — see
 `src/AgenticShop.Ordering/docs/ARCHITECTURE.md` §6.
 
 ### 4.2 Entities

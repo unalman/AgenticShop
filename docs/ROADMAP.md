@@ -34,9 +34,9 @@ nested request DTO, order-line snapshotting, and compensation across services. O
 endpoints plus `/health`, four order statuses, `xmin` on both entities, `CHECK` constraints, a
 `CASCADE` foreign key and a unique index enforcing one line per product. 150 tests.
 
-Together **426 tests passing**, build clean under `TreatWarningsAsErrors`, database isolation
-verified 22/22, and all three integration suites proven isolated by running with the compose database
-stopped.
+Together **426 tests passing at the close of Phase 0**, build clean under `TreatWarningsAsErrors`,
+database isolation verified 22/22, and all three integration suites proven isolated by running with
+the compose database stopped.
 
 Each service's deliberate divergences from Catalog are tabulated in its own
 `docs/ARCHITECTURE.md` — Stock §8, Ordering §10. Those tables are the record of what transferred
@@ -345,8 +345,9 @@ becoming all-or-nothing.
   scheduling machinery; a retention policy and consumer retry are still unbuilt. Phase 3.
 - *The double-loss and generic-fault dead-letter paths are not deterministically tested.* They need a
   seam in the consumer. Recorded in `KNOWN-ISSUES.md` rather than papered over with a flaky race.
-- *Consumer-owned contract drift.* Stock and Ordering hold independent assertions on one wire format
-  and nothing forces them to agree. Phase 3's consumer-driven contract tests.
+- *Consumer-owned contract drift.* Stock and Ordering hold independent assertions on one wire format;
+  the two-sided contract tests (2026-12-02) now force them to agree — a rename fails the side that
+  moved. Closed in Phase 3 (`DECISIONS.md` → "Consumer-driven contract tests without a pact broker").
 
 Verified at closure: `dotnet build` clean under `TreatWarningsAsErrors`; **505 tests passing**
 (Shared 45 unit · Catalog 68 unit + 44 integration · Stock 82 unit + 49 integration · Ordering
@@ -394,11 +395,12 @@ priority: Phase 4 (Kubernetes) is next.
 **Started 2026-12-02 with Kubernetes — the MVP target.** Raw manifests to a local kind cluster first;
 Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
 
-- Kubernetes: **in progress** — raw kubectl manifests deploying the three services, PostgreSQL (one
-  instance, three databases, per-service non-superuser roles) and RabbitMQ to a local kind cluster, a
-  migration Job (the services run Production; §4.4 confines `MigrateAsync` to Development, so the schema
-  is applied explicitly via EF migration bundles), ConfigMap/Secret config, NodePort access.
-  Helm/Kustomize and a real ingress come after the raw manifests work
+- Kubernetes: **kind leg complete, AWS leg verified** — raw kubectl manifests deploy the three
+  services, PostgreSQL (one instance, three databases, per-service non-superuser roles) and RabbitMQ
+  to a local kind cluster, with a migration Job (the services run Production; §4.4 confines
+  `MigrateAsync` to Development, so the schema is applied explicitly via EF migration bundles),
+  ConfigMap/Secret config, NodePort access. The same shape runs on EKS (`deploy/eks`), deployed from
+  the images CI publishes. Helm/Kustomize and a real ingress are still to come
 - AWS: **step 1 applied (2026-12-15)** — Terraform in `deploy/aws/` for a monthly budget alert and the
   ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
   its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order
@@ -419,12 +421,13 @@ Helm/Kustomize, a real ingress, YARP, mTLS and load/chaos follow.
   smokes mint or fetch tokens. Verified locally (642 tests) and on EKS, where the
   smoke test placed an order with a real Cognito token. See `DECISIONS.md` → "Authentication: Cognito, JWT bearer in Shared, and the
   customer on the order", Ordering **O25**
-- GitHub Actions publishes the images (Task 3): **code written 2026-12-17, not applied** — a
+- GitHub Actions publishes the images (Task 3): **applied 2026-12-18, verified end to end** — a
   `publish` job in `ci.yml` (`needs: verify`, push to `main` only) assumes an IAM role over GitHub
   OIDC (`deploy/aws/github.tf`) and pushes the six images to ECR, tagged with the first 7 characters
-  of the commit; re-runs skip existing tags. `deploy/eks/deploy.ps1` lost its default tag. Verified
-  locally (`terraform plan`, `actionlint`, six local builds, stubbed tag-exists logic); the owner
-  runs `terraform apply` and `gh secret set AWS_PUBLISH_ROLE_ARN`. CI still deploys nothing. See
+  of the commit; re-runs skip existing tags. `deploy/eks/deploy.ps1` lost its default tag. The owner
+  applied the role and set `AWS_PUBLISH_ROLE_ARN`; two consecutive `main` runs (`b3d5104`, `87e692e`)
+  logged in over OIDC and published all six images, and `b3d5104` was deployed to the recreated
+  platform, where the smoke settled an order with a real Cognito token. CI still deploys nothing. See
   `DECISIONS.md` → "CI publishes the images to ECR over OIDC"
 - YARP API gateway as the single entry point — deferred behind the base deploy
 - Service discovery and mTLS — deferred

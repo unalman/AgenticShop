@@ -91,8 +91,10 @@ fail part-way through cannot be rolled back — only its still-`Pending` reserva
 How Ordering handles that is its decision, not Stock's: see
 `../../AgenticShop.Ordering/docs/DECISIONS.md` → **O14**.
 
-There is no reservation expiry: no `ExpiresAtUtc`, no background worker. Release is an explicit
-call only. The expiry worker is Phase 3.
+There is no reservation expiry: no `ExpiresAtUtc`, no background worker in Stock. Release is an
+explicit call only. The expiry idea landed in Phase 3 as Ordering's order-timeout worker (**O24**, on
+Stock's **D19**): it re-offers stranded orders rather than expiring reservations, and Stock's catch arm
+republishes a committed answer without taking stock twice.
 
 ## 5. Schema
 
@@ -269,6 +271,7 @@ No handler arm was added; the default arm already yields 500 at Error level, and
 Stock is a leaf service with no outbound calls, so it did **not** test: the typed `HttpClient`
 seam, outbound correlation-id propagation, real nested request DTOs, order-line snapshotting,
 compensation across services, or a business number. Ordering has since exercised all of them
-except the last — see `../../AgenticShop.Ordering/docs/ARCHITECTURE.md` §11, which is the
-canonical list of what remains unexercised anywhere in Phase 0.
+except the last — and gave compensation up again in Phase 2 (**O22**), because a placement no longer
+holds anything. See `../../AgenticShop.Ordering/docs/ARCHITECTURE.md` §11, the canonical list of what
+remains unexercised.
 
