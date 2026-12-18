@@ -387,10 +387,16 @@ assertion is the auth pair: `GET /api/v1/products` → 200 without a token, `GET
   files are full of dashes). Keep deploy-script *strings* ASCII.
 
 **Status.** kind leg verified 2026-12-18 (cluster recreated for the port mapping): ingress-nginx
-rolled out, `catalog.localhost` answers, the 401 pair holds, smoke green. The EKS leg is script- and
-Terraform-ready but **not verified live** — the platform is destroyed between sessions; the ALB
-address, the 200/401 pair over the internet and one authenticated order through it are proven the
-next time the owner applies the platform (plan grows by 3 resources plus the subnet tags).
+rolled out, `catalog.localhost` answers, the 401 pair holds, smoke green. **The EKS leg was verified
+live the same day** (the owner applied the 41-resource platform): `deploy.ps1 -Tag 208139f` passed
+all seven steps first try — the controller chart installed rev 1, the app release rev 1, the
+migration hooks Completed, and the Ingress ADDRESS populated inside the five-minute poll. Over the
+internet: products → 200 and token-less stock → 401 on the first attempt, then the full smoke with
+all three legs pointed at the ALB — order 202 `Pending` → `Confirmed`, stock 10→8 — with its rows
+and the temporary Cognito user cleaned up after; the port-forward smoke ran unchanged. Teardown
+added one rule: **delete the namespace before `terraform destroy`, because the ALB belongs to the
+controller, not to Terraform** — the Ingress finalizer holds the deletion until the ALB is
+de-provisioned, so nothing billable is orphaned (`elbv2` → `[]`).
 
 ---
 

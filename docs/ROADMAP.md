@@ -411,8 +411,9 @@ YARP, mTLS, load/chaos and TLS-behind-a-domain follow.
   (NodePorts 5081-5083 stay as the side door); EKS routes the three `/api/v1/...` prefixes through one
   internet-facing ALB from the AWS Load Balancer Controller, whose Pod Identity role is Terraform's and
   whose installation is a deploy-script step. `/health` stays cluster-internal. **TLS is deferred until
-  a domain exists**, so both listeners are HTTP. The kind leg is verified; the ALB leg is script- and
-  Terraform-ready and runs the next time the platform is applied
+  a domain exists**, so both listeners are HTTP. Both legs verified live 2026-12-18: on EKS the deploy
+  ran all seven steps, the 200/401 pair held over the internet and a full authenticated smoke went
+  through the ALB, then the platform was destroyed again
 - AWS: **step 1 applied (2026-12-15)** — Terraform in `deploy/aws/` for a monthly budget alert and the
   ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
   its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order
