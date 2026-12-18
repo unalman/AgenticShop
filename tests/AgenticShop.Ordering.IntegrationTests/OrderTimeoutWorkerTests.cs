@@ -41,8 +41,11 @@ namespace AgenticShop.Ordering.IntegrationTests;
 /// <see cref="OrderingApiFactory"/>'s <c>configureServices</c> callback (a service added to
 /// <c>factory.Services</c> afterwards lands in a provider the running host never reads), and
 /// <c>WithWebHostBuilder</c>'s RETURN value is what the test uses — discarding it leaves the shipped
-/// 30/300/3 bounds and turns every test into a timeout. Orders are aged by minutes against a two-second
-/// timeout so eligibility is unambiguous; nothing sleeps as proof.
+/// 30/300/3 bounds and turns every test into a timeout. Canaries are aged by minutes so their
+/// eligibility is unambiguous; the happy-path subject is aged to just past its FIRST threshold, so
+/// exactly one re-offer is due and the exact-count assertion is pinned by the schedule rather than by
+/// read timing — measured on CI: a minutes-old subject under a two-second timeout was legitimately
+/// re-offered on consecutive passes before a slow runner could read it. Nothing sleeps as proof.
 /// </para>
 /// <para>
 /// <b>The absence assertions read the order's count, not the queue.</b> A canary consumed through
@@ -65,8 +68,10 @@ public sealed class OrderTimeoutWorkerTests(OrderingMessagingFixture fixture) : 
     private static readonly DateTimeOffset LongAgo = DateTimeOffset.UtcNow.AddMinutes(-10);
 
     /// <summary>
-    /// The timeout the positive and bound tests run under: short enough that a pass finds an aged order
-    /// immediately, and irrelevant to their outcome because those orders are minutes past every threshold.
+    /// The timeout the settled-order and bound tests run under: short enough that a pass finds an aged
+    /// canary immediately. Their subjects' counts cannot move — settled, or already at the bound — so
+    /// further passes on the canary are harmless. The happy path is different: its exact-count
+    /// assertion needs the schedule to pin the count, so it runs under <see cref="ScheduleTimeout"/>.
     /// </summary>
     private const int ShortTimeout = 2;
 
@@ -97,10 +102,18 @@ public sealed class OrderTimeoutWorkerTests(OrderingMessagingFixture fixture) : 
         var productId = Guid.NewGuid();
         var order = await fixture.SeedPendingOrderAsync(productId, quantity: 2);
 
-        await fixture.AgeOrderAsync(order.Id, LongAgo);
+        // Due for exactly ONE re-offer within this test's lifetime: past T, comfortably short of
+        // 2T. Measured on CI (2026-12-18): aged ten minutes under T = 2, the order was past every
+        // threshold at once, so the worker legitimately re-offered on consecutive one-second passes
+        // and a slow runner read the count as 2 before the assertion ran. The count must be pinned
+        // by the schedule, not by winning a race against the next pass — the same reasoning as
+        // ScheduleTimeout below.
+        await fixture.AgeOrderAsync(
+            order.Id,
+            DateTimeOffset.UtcNow.AddSeconds(-(ScheduleTimeout + ScheduleTimeout / 2)));
 
         // No canary needed: the awaited event IS the observable effect of a pass having run.
-        await using var factory = BuildTimeoutHost(timeoutSeconds: ShortTimeout);
+        await using var factory = BuildTimeoutHost(timeoutSeconds: ScheduleTimeout);
 
         factory.CreateClient();
 
