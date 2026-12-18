@@ -61,3 +61,8 @@ Write-Host "5. stock after: onHand=$($after.quantityOnHand) reserved=$($after.re
 if ($after.quantityOnHand -ne 8 -or $after.reserved -ne 0) { throw "expected onHand 8 reserved 0, got $($after.quantityOnHand)/$($after.reserved)" }
 
 Write-Host "SMOKE OK: order Confirmed, stock 10 -> 8, reserved 0"
+
+# The ids this run created, for a caller that cleans up after it (the EKS smoke deletes these
+# rows in its finally). Write-Host above keeps the progress lines out of the output stream, so
+# this object is the only thing a capturing caller receives.
+Write-Output ([pscustomobject]@{ ProductId = $productId; OrderId = $orderId; IdempotencyKey = "k8s-$sku" })
