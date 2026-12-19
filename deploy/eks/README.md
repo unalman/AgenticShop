@@ -10,7 +10,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/eks/smoke.ps1
 ```
 
 `deploy.ps1` is safe to run again. **`-Tag` is required** — the first 7 characters of a commit whose
-images CI published to ECR (every push to `main` that passes CI gets its six images). Without it the
+images CI published to ECR (every push to `main` that passes CI gets its seven images). Without it the
 script stops at once, before any AWS or kubectl call. ECR's lifecycle keeps the **five most recent
 tagged images** per repository, so only the five newest published commits can be deployed; an older
 tag is gone and must be rebuilt by hand ([`../aws/README.md`](../aws/README.md) §4).
@@ -44,16 +44,17 @@ kubectl --context agenticshop-aws delete namespace agenticshop logging
 | Images | loaded from the laptop | pulled from ECR |
 | Passwords | published placeholders | generated on the first deploy, kept only in the cluster |
 | Disk | kind's `standard` class | an encrypted gp3 EBS disk |
-| Access | host ports 5081-5083 and `<service>.localhost` via ingress-nginx | one internet-facing ALB; `kubectl port-forward` also works |
+| Access | host ports 5081-5083 and `agenticshop.localhost` via ingress-nginx → gateway | one internet-facing ALB → gateway; `kubectl port-forward` also works |
 | Authentication | the same published `local_only_` HS256 key as Development | Cognito RS256, issuer/client from the `auth-config` ConfigMap |
 
 - **The APIs are reachable from the internet** — deliberately, since the ingress task: one
-  internet-facing ALB routes `/api/v1/products`, `/api/v1/stock` and `/api/v1/orders` to the three
-  Services (`deploy.ps1` prints the ALB's DNS name once provisioned). Every route answers 401 without
+  internet-facing ALB routes the whole `/api/v1` prefix to the gateway, which splits it across the
+  three Services (`deploy.ps1` prints the ALB's DNS name once provisioned). Every route answers 401 without
   a Cognito token; Catalog reads are public by design. `/health` is not routed. The listener is
   HTTP:80 — **TLS is deferred until a domain exists**, so tokens cross the internet unencrypted; a
   real limitation, recorded in `docs/DECISIONS.md` → "A real ingress: nginx on kind, an
-  internet-facing ALB on EKS". `kubectl port-forward` remains for bypassing the ingress.
+  internet-facing ALB on EKS". The gateway validates nothing itself (pass-through, → "A YARP
+  gateway"); the 401s are the services'. `kubectl port-forward` remains for bypassing the ingress.
 - **`init-databases.sh` is not the script compose uses.** The RDS master user is not a superuser, so the
   steps differ; the isolation it produces is the same.
 - **The RDS master password is in the cluster only while `database-init` runs.** The script deletes it

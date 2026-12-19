@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>AgenticShop.Gateway</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Serilog.AspNetCore" />
+    <PackageReference Include="Yarp.ReverseProxy" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      Shared infrastructure, not a service. The gateway references no service — its routes name
+      clusters by DNS address in configuration, which is what keeps the Directory.Build.targets
+      boundary guard true for it as well.
+    -->
+    <ProjectReference Include="..\AgenticShop.Shared\AgenticShop.Shared.csproj" />
+  </ItemGroup>
+
+</Project>

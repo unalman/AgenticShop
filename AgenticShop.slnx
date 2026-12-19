@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/AgenticShop.Catalog/AgenticShop.Catalog.csproj" />
+    <Project Path="src/AgenticShop.Gateway/AgenticShop.Gateway.csproj" />
     <Project Path="src/AgenticShop.Ordering/AgenticShop.Ordering.csproj" />
     <Project Path="src/AgenticShop.Shared/AgenticShop.Shared.csproj" />
     <Project Path="src/AgenticShop.Stock/AgenticShop.Stock.csproj" />
@@ -8,6 +9,8 @@
   <Folder Name="/tests/">
     <Project Path="tests/AgenticShop.Catalog.IntegrationTests/AgenticShop.Catalog.IntegrationTests.csproj" />
     <Project Path="tests/AgenticShop.Catalog.UnitTests/AgenticShop.Catalog.UnitTests.csproj" />
+    <Project Path="tests/AgenticShop.Gateway.IntegrationTests/AgenticShop.Gateway.IntegrationTests.csproj" />
+    <Project Path="tests/AgenticShop.Gateway.UnitTests/AgenticShop.Gateway.UnitTests.csproj" />
     <Project Path="tests/AgenticShop.Ordering.IntegrationTests/AgenticShop.Ordering.IntegrationTests.csproj" />
     <Project Path="tests/AgenticShop.Ordering.UnitTests/AgenticShop.Ordering.UnitTests.csproj" />
     <Project Path="tests/AgenticShop.Shared.UnitTests/AgenticShop.Shared.UnitTests.csproj" />

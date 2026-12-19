@@ -2,7 +2,7 @@
 #
 #   docker compose up -d                     PostgreSQL and RabbitMQ — the APIs run on the host
 #                                            via `dotnet watch`, the fast inner loop
-#   docker compose --profile full up -d      those two plus the containerised APIs
+#   docker compose --profile full up -d      those two plus the containerised APIs and the gateway
 #
 # The APIs are opt-in behind `full` so that the host inner loop is unaffected: publishing a
 # container on 5081 while `dotnet watch` holds the same port is a bind failure, not a merge.
@@ -242,6 +242,50 @@ services:
       timeout: 10s
       retries: 6
       start_period: 40s
+
+  gateway:
+    profiles: ["full"]
+    # Same shape as catalog above, which is where the build context, the loopback-only mapping and
+    # the choice of Development are argued. What differs is what is absent: no database, no broker,
+    # no credentials — the gateway forwards and classifies nothing.
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.service
+      args:
+        SERVICE: AgenticShop.Gateway
+    container_name: agenticshop-gateway
+    restart: unless-stopped
+    depends_on:
+      # Boot comfort for the shape check, not a runtime dependency: a running gateway with a dead
+      # downstream answers 502 per request, and its /health stays Healthy by design — it must not
+      # gate on the services it routes to, or one outage becomes two (the §8 health rule).
+      catalog:
+        condition: service_healthy
+      stock:
+        condition: service_healthy
+      ordering:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      # The published appsettings.Development.json points the clusters at the host-process ports
+      # (localhost:5081-5083) for the dotnet watch loop; inside the container network the same
+      # services are reachable by compose DNS name. Environment variables sit later in the
+      # configuration chain — the same mechanism catalog's Host=db override above uses.
+      ReverseProxy__Clusters__catalog__Destinations__main__Address: "http://catalog:8080/"
+      ReverseProxy__Clusters__stock__Destinations__main__Address: "http://stock:8080/"
+      ReverseProxy__Clusters__ordering__Destinations__main__Address: "http://ordering:8080/"
+    ports:
+      # The full profile's front door: http://127.0.0.1:5080/api/v1/... routes to all three
+      # services. Loopback only, and the port is the AGENTS.md §2 number rather than a variable —
+      # the same two reasons as the services' mappings above.
+      - "127.0.0.1:5080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "8", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      # No migrations to wait for, so the grace covers the boot alone.
+      start_period: 15s
 
 volumes:
   agenticshop-db-data:

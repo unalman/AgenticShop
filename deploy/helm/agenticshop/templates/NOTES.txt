@@ -1,16 +1,18 @@
 AgenticShop app release {{ .Chart.Version }} installed as "{{ .Release.Name }}" in {{ .Release.Namespace }}.
 
 {{ if .Values.auth.fromConfigMap -}}
-Access: one internet-facing ALB, HTTP:80 (TLS awaits a domain). The APIs require Cognito tokens;
-Catalog reads are public by design. Get the address once the controller provisions the ALB:
+Access: one internet-facing ALB, HTTP:80 (TLS awaits a domain), handing /api/v1 to the gateway,
+which routes to the three services. The APIs require Cognito tokens; Catalog reads are public by
+design. Get the address once the controller provisions the ALB:
   kubectl get ingress agenticshop -n {{ .Release.Namespace }}   # ADDRESS column = the ALB DNS name
   http://<ADDRESS>/api/v1/products | /api/v1/stock | /api/v1/orders
-Or bypass the ingress entirely:
+Or bypass the ingress and the gateway entirely:
   kubectl port-forward -n {{ .Release.Namespace }} service/catalog 6081:8080   (stock 6082, ordering 6083)
 {{- else -}}
-Access: ingress-nginx on host port 80 — http://catalog.localhost/api/v1/products (stock.localhost,
-ordering.localhost); *.localhost resolves to 127.0.0.1. The NodePort side door still works on host
-ports 5081 (catalog), 5082 (stock), 5083 (ordering).
+Access: ingress-nginx on host port 80 — one front door, http://agenticshop.localhost/api/v1/products
+(curl and browsers resolve *.localhost themselves; the Windows OS resolver does not, so ping and
+.NET clients fail — use curl. The gateway behind it splits the /api/v1 prefixes.) The NodePort side
+doors still reach the services directly on host ports 5081 (catalog), 5082 (stock), 5083 (ordering).
 {{- end }}
 
 History:  helm history {{ .Release.Name }} -n {{ .Release.Namespace }}

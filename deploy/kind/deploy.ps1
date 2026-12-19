@@ -83,12 +83,15 @@ for ($i = 0; $i -lt 36 -and -not $webhookReady; $i++) {
 }
 if (-not $webhookReady) { throw "the ingress-nginx admission webhook never became ready" }
 
-# 3. Build and load the six images (migration bundle + service, per project).
+# 3. Build and load the seven images: a migration bundle + the service per project, plus the
+#    gateway, which has no database and so no bundle.
 foreach ($s in $services) {
   docker build -f docker/Dockerfile.migrations --build-arg SERVICE=$($s.Project) -t "agenticshop/$($s.Name)-migrations:local" .
   docker build -f docker/Dockerfile.service    --build-arg SERVICE=$($s.Project) -t "agenticshop/$($s.Name):local" .
 }
+docker build -f docker/Dockerfile.service --build-arg SERVICE=AgenticShop.Gateway -t "agenticshop/gateway:local" .
 $images = $services | ForEach-Object { "agenticshop/$($_.Name)-migrations:local"; "agenticshop/$($_.Name):local" }
+$images += "agenticshop/gateway:local"
 & $kind load docker-image @images --name $cluster
 
 # 4. Namespace, the placeholder Secrets, then Postgres (init ConfigMap generated from the
@@ -112,7 +115,7 @@ if ($LASTEXITCODE -ne 0) { throw "helm upgrade failed (exit code $LASTEXITCODE)"
 
 Write-Host ""
 Write-Host "Deploy complete."
-Write-Host "Ingress:     http://catalog.localhost/api/v1/products (stock.localhost, ordering.localhost)"
+Write-Host "Ingress:     http://agenticshop.localhost/api/v1/products (one front door, through the gateway)"
 Write-Host "NodePorts:   host ports 5081 (catalog), 5082 (stock), 5083 (ordering)"
 Write-Host "Smoke test:  powershell -NoProfile -ExecutionPolicy Bypass -File deploy/kind/smoke.ps1"
 Write-Host "Teardown:    & '$kind' delete cluster --name $cluster"

@@ -34,7 +34,8 @@ Everything here describes the verified current state.
 | App packaging | Helm chart `deploy/helm/agenticshop` — kind and AWS values; the platform stays raw manifests | 4.3.3 |
 | Ingress (kind) | ingress-nginx, official provider manifest applied by `deploy/kind/deploy.ps1` | controller-v1.15.1 |
 | Ingress (EKS) | AWS Load Balancer Controller, official `eks` chart installed by `deploy/eks/deploy.ps1`; internet-facing ALB | chart 3.8.0 / v3.8.0 |
-| Service images | `mcr.microsoft.com/dotnet/sdk` (build) → `…/aspnet` (runtime). One Dockerfile for all three services, parameterised by project name; tags float the minor | 11.0 |
+| Gateway | `Yarp.ReverseProxy` — `AgenticShop.Gateway`, the app-tier front door behind the ingress; pass-through auth, routes from its own `appsettings.json` | 2.3.0 |
+| Service images | `mcr.microsoft.com/dotnet/sdk` (build) → `…/aspnet` (runtime). One Dockerfile for the three services and the gateway, parameterised by project name; tags float the minor | 11.0 |
 | Test DB / host | `Testcontainers.PostgreSql` + `Testcontainers.RabbitMQ` / `Mvc.Testing` | 4.15.0 / 11.0.0 |
 | Tests | xunit + FluentAssertions | 2.9.3 / 8.11.0 |
 | Solution | `.slnx` | — |

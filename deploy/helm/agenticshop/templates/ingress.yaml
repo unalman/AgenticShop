@@ -1,10 +1,14 @@
 {{/*
-One front door per environment, in the two shapes DNS allows:
-- hosts set (kind): one rule per service, host-based — catalog.localhost and friends resolve to
-  127.0.0.1 on Windows 10+ and Linux, so no hosts-file edits; ingress-nginx routes by Host header.
-- hosts empty (EKS): one rule with no host, path-based — the three /api/v1 prefixes are disjoint
-  (verified against the endpoint groups), so one internet-facing ALB can split them. /health is
-  deliberately not routed: it is identical in all three services and stays cluster-internal.
+One front door, one rule. Since the gateway task the ingress no longer splits the three /api/v1
+prefixes itself — the single rule hands everything to the gateway, which routes inside the
+application (its appsettings ReverseProxy table). The two environments differ only in the shape
+DNS allows:
+- host set (kind): a host-based rule on agenticshop.localhost — no hosts-file edits, but the name
+  is resolved client-side: curl and browsers special-case .localhost to loopback (Linux resolvers
+  do too), the Windows OS resolver does not, so ping and .NET clients fail on it (measured).
+- host empty (EKS): a rule with no host — the internet-facing ALB matches on path alone.
+The path is /api/v1 in both, so /health stays cluster-internal on BOTH legs — the per-service
+host rules this replaces used path / on kind, which exposed each service's health endpoint.
 The AWS LB Controller reads its configuration from the annotations (scheme, target type).
 */}}
 {{- if .Values.ingress.enabled }}
@@ -20,41 +24,25 @@ metadata:
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   rules:
-    {{- if .Values.ingress.hosts }}
-    {{- range $name := list "catalog" "stock" "ordering" }}
-    - host: {{ index $.Values.ingress.hosts $name }}
+    {{- if .Values.ingress.host }}
+    - host: {{ .Values.ingress.host }}
       http:
         paths:
-          - path: /
+          - path: /api/v1
             pathType: Prefix
             backend:
               service:
-                name: {{ $name }}
+                name: gateway
                 port:
                   number: 8080
-    {{- end }}
     {{- else }}
     - http:
         paths:
-          - path: /api/v1/products
+          - path: /api/v1
             pathType: Prefix
             backend:
               service:
-                name: catalog
-                port:
-                  number: 8080
-          - path: /api/v1/stock
-            pathType: Prefix
-            backend:
-              service:
-                name: stock
-                port:
-                  number: 8080
-          - path: /api/v1/orders
-            pathType: Prefix
-            backend:
-              service:
-                name: ordering
+                name: gateway
                 port:
                   number: 8080
     {{- end }}

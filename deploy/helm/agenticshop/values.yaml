@@ -36,6 +36,7 @@ ingress:
   # Extra annotations on the Ingress object. The AWS LB Controller reads its whole configuration
   # from these (scheme, target type); nginx needs none here.
   annotations: {}
-  # Per-service hosts pick the routing shape: hosts present (kind) -> one host-based rule per
-  # service; hosts empty (EKS) -> one path-based rule over the fixed /api/v1 prefixes.
-  hosts: {}
+  # The single front-door host. Set (kind) -> a host-based rule; empty (EKS) -> the rule has no
+  # host and the ALB matches on path alone. Since the gateway task there is exactly one rule in
+  # either shape: /api/v1 -> gateway, which splits the three service prefixes itself.
+  host: ""

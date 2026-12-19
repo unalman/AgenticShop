@@ -46,7 +46,7 @@ resource "aws_iam_role" "github_publish" {
   })
 }
 
-# Push-only, and only to the six repositories. GetAuthorizationToken is the one action AWS offers
+# Push-only, and only to the seven repositories. GetAuthorizationToken is the one action AWS offers
 # no narrower resource for, so it alone sits on *. No delete action, no ecr:*, nothing outside ECR:
 # a compromised workflow can add images, not remove or read anything else.
 resource "aws_iam_role_policy" "github_publish" {

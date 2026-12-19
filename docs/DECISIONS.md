@@ -363,8 +363,11 @@ assertion is the auth pair: `GET /api/v1/products` → 200 without a token, `GET
 **The traps, each measured or load-bearing:**
 
 - **Host-vs-path is forced by DNS, not taste.** kind has no DNS name to path-split, and the ALB has
-  no domain to host-split. `*.localhost` resolves to 127.0.0.1 on Windows 10+ and Linux, so the kind
-  hosts need no hosts-file edits; the ALB is reached by its generated DNS name until a domain exists.
+  no domain to host-split. `*.localhost` needs no hosts-file edits — but a 2026-12-19 measurement
+  sharpened who resolves it: **curl and browsers special-case `.localhost` to loopback themselves**
+  (Linux resolvers do too), while the **Windows OS resolver does not** — `ping` and .NET clients
+  (`Invoke-WebRequest`) fail on the name. The kind hosts work from curl and browsers, which is how
+  they are used; the ALB is reached by its generated DNS name until a domain exists.
 - **`/health` stays off the ingress.** All three services answer on the identical path — a shared
   front door cannot route it — and publishing liveness/readiness to the internet is not a goal.
   Probes stay cluster-internal.
@@ -397,6 +400,89 @@ and the temporary Cognito user cleaned up after; the port-forward smoke ran unch
 added one rule: **delete the namespace before `terraform destroy`, because the ALB belongs to the
 controller, not to Terraform** — the Ingress finalizer holds the deletion until the ALB is
 de-provisioned, so nothing billable is orphaned (`elbv2` → `[]`).
+
+---
+
+### A YARP gateway: pass-through, one ingress rule, no-dependency health
+
+**Context.** Task 5 gave each environment a real ingress, but the routing intelligence stayed in
+infrastructure configuration: nginx and the ALB each split the three `/api/v1` prefixes themselves,
+and each environment expressed the split differently (three host rules vs. three path rules). The
+roadmap's next item was an API gateway, deferred since Phase 0. The owner lifted the deferral on
+2026-12-19 with two decisions that shape everything below: authentication is **pass-through**, and
+the scope is **routing plus observability parity only**.
+
+**Decision (2026-12-19): `AgenticShop.Gateway`, a fourth deployment that is not a fourth service.**
+YARP (`Yarp.ReverseProxy`, pinned 2.3.0 in `Directory.Packages.props` — verified against NuGet, not
+memory) routes the same three prefixes from its own `appsettings.json`. No database, no domain, no
+auth registration, no DTOs, port 5080, image `agenticshop/gateway` with no `-migrations` twin.
+
+**Why a gateway at all, when the ingress already routes.** The split moves out of per-environment
+infrastructure config and into one application config that is identical on kind, EKS and compose
+(the in-cluster Service names are the same in all three), leaving the ingress exactly one rule.
+That is the seam future cross-cutting work hangs on — rate limiting, mTLS, aggregation — and it
+hides topology: callers know one address, not three prefixes. Both payoffs are latent today, which
+is precisely why the scope is parity: a gateway that *changes* behaviour without a measured need is
+the ceremony §8 exists to refuse. Every existing assertion — the test baseline, both smoke scripts,
+the `http/*.http` files, the NodePort side doors — passes through this task untouched.
+
+**Why auth is pass-through, not centralised.** Validating at the gateway would create a second
+enforcement point whose absence changes meaning: the side doors (kind NodePorts 5081–5083, EKS
+port-forwards) and the east-west hop (Ordering → Catalog, which never enters the gateway) do not
+pass through it, so the services must keep validating every token regardless. Gateway-side
+validation would therefore be duplicated work *and* an invitation to weaken the services'. The
+behavioural guard `TheGatewayNeverAnswers401Itself` pins the decision: a tokenless request must be
+answered by the downstream, and a challenge header from the proxy fails the suite.
+
+**The routing shape.** One ingress rule in both environments: `/api/v1` (Prefix) → `gateway:8080`;
+kind adds the host `agenticshop.localhost`, EKS leaves the host empty. The old `ingress.hosts` map
+becomes a single `ingress.host` string. A side effect worth recording: kind's old per-service host
+rules used path `/` and therefore exposed each service's `/health` on the host — the new `/api/v1`
+path closes that, making AGENTS.md's "`/health` is never routed" true on **both** legs for the
+first time. The NodePort side doors stay service-direct on purpose: they are how the smoke scripts
+reach the services, and how a gateway failure is told apart from a service one.
+
+**Health with no dependencies.** The gateway's `/health` is an empty `AddHealthChecks()` — it owns
+no database and must not probe the services it routes to, or one downstream outage would take the
+front door out of rotation and turn a partial failure into a total one (the §8 health rule, applied
+one level up). Because the report is dependency-free, readiness *can* safely be `httpGet /health`
+here — the one probe difference from the services, earned rather than copied.
+
+**Traps measured during implementation** — the reason the tests assert propagation instead of
+trusting documentation:
+- `traceparent` rides the forwarding hop only because `AddServiceTracing` is called with
+  `instrumentHttpClient: true`, the same flag Ordering uses. The bare runtime does not inject it;
+  the OpenTelemetry HttpClient instrumentation does, and YARP's forwarding call goes through the
+  same `System.Net.Http` diagnostics. Without the flag the correlation chain silently ends at the
+  gateway — no error, just orphaned downstream spans.
+- YARP writes two Information lines per forwarded request ("Proxying to ...", "Received HTTP
+  response ..."), duplicating the access-log line — the EF-noise shape from a different direction.
+  Silenced to `Yarp.ReverseProxy: Warning` in the shipped `appsettings.json`, which keeps the
+  forwarder's own `ForwardingError` warning (observed on the 502 path) and any Error.
+- In a `WebApplicationFactory`, `builder.Configure(...)` **replaces** the minimal-hosting pipeline:
+  measured, every endpoint including `/health` answered 404. Prepending test middleware — here,
+  supplying the loopback `RemoteIpAddress` an in-memory test server lacks, so YARP's
+  X-Forwarded-For transform has something to append — needs an `IStartupFilter`.
+- A connection failure to a cluster is YARP's own **502**, matching §4.7's failed-dependency
+  bucket; an unmatched path is the framework's bare **404** — parity with the services, *not* a
+  ProblemDetails document, because `AddProblemDetails` maps exceptions and a missing route raises
+  none. The gateway's exception handler exists for its own faults only; its EF arms are
+  unreachable and stay implemented because the shared base declares them abstract.
+- **`*.localhost` is resolved by the client, not by Windows** (measured during the kind leg):
+  curl and browsers special-case it to loopback — `curl http://agenticshop.localhost/...` works
+  with no hosts-file edit — but `ping` and .NET's `Invoke-WebRequest`/`Dns.GetHostAddresses` fail
+  with "no such host", while `nslookup` resolves it only because the configured public resolver
+  (1.1.1.1) implements the RFC 6761 special case. Task 5's docs claimed blanket "Windows 10+"
+  resolution; they were corrected. Verifying the kind front door from a script means curl, or
+  `--resolve agenticshop.localhost:80:127.0.0.1` to pin the address and keep the Host header.
+
+**The ordering constraint.** `deploy/aws` grows by exactly one repository plus its lifecycle policy
+(19 → 21 resources), and CI's publish job fails hard on `RepositoryNotFoundException` — only
+`ImageNotFoundException` means "missing" — so the owner must apply that plan **before** the first
+push containing the gateway.
+
+**Revisit:** gateway *features* when a need is measured — rate limiting first, if abuse or a noisy
+neighbour ever appears; TLS stays the ingress's job until a domain exists.
 
 ---
 
@@ -1190,7 +1276,7 @@ Each was considered and declined, with the phase that would justify it:
 |---|---|
 | Redis | No cache pressure, and the store it was meant to hold already exists: `OrderIdempotencyKey` is a PostgreSQL table in Ordering's own database, reached through `OrderingDbContext.IdempotencyKeys`. **Removed from `docs/ROADMAP.md` in December 2026 rather than deferred to a phase** — the project owner's stated target is an MVP deployed to Kubernetes for testing, and a second datastore buys nothing on the way there. It is still not to be added: `AGENTS.md` §8 moved it from "still deferred" to "do not add at this size", which is the honest reason it was declined. Re-earning it needs measured read pressure on Catalog, not a plan |
 | Authentication / authorization | **Lifted 2026-12-17 by the project owner (Task 2)** — see "Authentication: Cognito, JWT bearer in Shared, and the customer on the order" under Security and configuration. The customer identity column on `Order` and the per-customer idempotency key shipped with it |
-| Kubernetes / Helm, YARP gateway | Phase 4 |
+| Kubernetes / Helm, YARP gateway | Phase 4 — **all three delivered**: Helm (Task 4), a real ingress (Task 5), and the gateway, **lifted 2026-12-19 by the project owner** (Task 6) → "A YARP gateway: pass-through, one ingress rule, no-dependency health". Gateway *features* (rate limiting, caching) and mTLS / service discovery stay deferred until a need is measured |
 | CQRS, DDD tactical patterns, event sourcing | No read pressure, no aggregate boundaries to enforce |
 | Reservation expiry / `ExpiresAtUtc` | Phase 3. Release is an explicit call only; no background worker. The cost became concrete with Ordering: a release that fails during compensation strands the hold, and nothing lifts it. Since Phase 1 the same worker would also lift a stranded idempotency claim |
 | Payment / any money movement | Not in scope at any phase. It is also what keeps the confirm-phase residual survivable — a `PartiallyConfirmed` order strands *inventory*, not money. Adding a payment step would turn it into a financial inconsistency. The prerequisite stated here was wrong twice over: the outbox has since landed (Ordering **O19**), and the saga never did and is no longer planned (Ordering **O22**) — but O22 names payment as exactly the second step that would re-earn a saga, so the decline stands for a stronger reason than the one recorded here |

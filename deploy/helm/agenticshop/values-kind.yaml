@@ -11,12 +11,14 @@ services:
   ordering:
     nodePort: 30083
 
-# Host-based routing through ingress-nginx (host port 80, mapped in kind-config.yaml).
-# *.localhost resolves to 127.0.0.1 on Windows 10+ and Linux — no hosts-file edits.
+# Host-based routing through ingress-nginx (host port 80, mapped in kind-config.yaml): one front
+# door for the gateway, which splits the /api/v1 prefixes itself. No hosts-file edits are needed,
+# but the name is resolved by the CLIENT, not by Windows: curl and browsers special-case
+# *.localhost to loopback (Linux resolvers do too); the Windows OS resolver does not, so ping and
+# .NET clients fail on it (measured 2026-12-19). The old per-service hosts
+# (catalog.localhost and friends) were replaced by it in the gateway task; the NodePort side doors
+# below are unchanged and still reach the services directly.
 ingress:
   enabled: true
   className: nginx
-  hosts:
-    catalog: catalog.localhost
-    stock: stock.localhost
-    ordering: ordering.localhost
+  host: agenticshop.localhost

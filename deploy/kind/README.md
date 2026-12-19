@@ -18,9 +18,13 @@ reloads the images, applies the platform raw, then `helm upgrade --install`s the
 migration hooks complete before the Deployments apply, and `--rollback-on-failure` returns a failed
 rollout to the previous release. Teardown: `kind delete cluster --name agenticshop`.
 
-The front door is the ingress: **`http://catalog.localhost/api/v1/products`** (also `stock.localhost`,
-`ordering.localhost`) — `*.localhost` resolves to 127.0.0.1 on Windows 10+ and Linux, so no hosts-file
-edits; ingress-nginx routes by the Host header. The NodePort side door still works: services reach the
+The front door is the ingress: **`http://agenticshop.localhost/api/v1/products`** — one rule hands
+every `/api/v1` request to the gateway, which splits the three service prefixes.
+`*.localhost` needs no hosts-file edits, but be precise about who resolves it (measured 2026-12-19):
+**curl and browsers special-case `.localhost` to loopback themselves**, and Linux's resolver does
+too — the Windows OS resolver does *not*, so `ping` and .NET clients (`Invoke-WebRequest`) fail on
+the name; use curl or a browser. ingress-nginx routes by the Host header. The NodePort side door still works and bypasses the
+gateway: services reach the
 host on the same ports compose uses — **5081 Catalog, 5082 Stock, 5083 Ordering** — so `http/*.http`
 works unchanged. Port mappings apply only at cluster creation, so a cluster made before the ingress
 must be deleted once to gain host port 80.
@@ -32,14 +36,15 @@ must be deleted once to gain host port 80.
 | Postgres | StatefulSet + PVC | durable data; one instance, three databases, per-service non-superuser roles (`init-dbs.sh` reused as a ConfigMap) |
 | RabbitMQ | StatefulSet + PVC | durable queues survive a restart; no management plugin |
 | Catalog / Stock / Ordering | Deployment + NodePort Service | stateless APIs; state lives in Postgres |
+| Gateway | Deployment + ClusterIP Service | the app-tier front door (YARP): routes `/api/v1` to the three Services; no database, no auth of its own — tokens pass through |
 | per-service migration | Job as a Helm hook | applies the schema before the service starts; re-runs idempotently on upgrade and rollback |
-| ingress-nginx | upstream Deployment + Service, applied by `deploy.ps1` | the front door for `<service>.localhost`; not part of the app release, so it survives a `helm rollback` |
-| the front door | Ingress in the Helm chart | routes `catalog.localhost` / `stock.localhost` / `ordering.localhost` to the three Services |
+| ingress-nginx | upstream Deployment + Service, applied by `deploy.ps1` | the front door for `agenticshop.localhost`; not part of the app release, so it survives a `helm rollback` |
+| the front door | Ingress in the Helm chart | one rule: `/api/v1` → the gateway Service |
 
 ## The app release is Helm-managed
 
-`deploy/helm/agenticshop` (here `values-kind.yaml`, on EKS `values-aws.yaml`) owns the three
-Deployments, Services, migration hooks and the Ingress. The platform above stays raw for two reasons:
+`deploy/helm/agenticshop` (here `values-kind.yaml`, on EKS `values-aws.yaml`) owns the three service
+Deployments plus the gateway's, their Services, the migration hooks and the Ingress. The platform above stays raw for two reasons:
 hooks run *before* the release's main resources, so Postgres and RabbitMQ must already be up; and
 secrets never enter Helm's release metadata. Release history and rollback:
 
@@ -116,5 +121,6 @@ database.
 
 ## What this MVP deliberately does not have
 
-No YARP gateway, no mTLS, no TLS (the ingress is HTTP-only until a domain exists). One Postgres
+No mTLS, no TLS (the ingress is HTTP-only until a domain exists), no rate limiting or caching at the
+gateway (deferred until a need is measured — `docs/DECISIONS.md` → "A YARP gateway"). One Postgres
 instance, not three. `AllowedHosts` is still `*`. These are the next Phase 4 steps.

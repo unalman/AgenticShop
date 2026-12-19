@@ -12,14 +12,15 @@ image:
 auth:
   fromConfigMap: true
 
-# Path-based routing through the AWS Load Balancer Controller: no domain, so one ALB splits the
-# three disjoint /api/v1 prefixes (template). Internet-facing is the owner's decision (2026-12-18):
-# the APIs require Cognito tokens, and Catalog reads are public by design. TLS stays deferred until
-# a domain exists — the listener is HTTP:80 only. target-type ip registers pod IPs directly.
+# Path-based routing through the AWS Load Balancer Controller: no domain, so one ALB rule hands the
+# whole /api/v1 prefix to the gateway, which splits it per service (its appsettings ReverseProxy
+# table). Internet-facing is the owner's decision (2026-12-18): the APIs require Cognito tokens, and
+# Catalog reads are public by design. TLS stays deferred until a domain exists — the listener is
+# HTTP:80 only. target-type ip registers pod IPs directly.
 ingress:
   enabled: true
   className: alb
   annotations:
     alb.ingress.kubernetes.io/scheme: internet-facing
     alb.ingress.kubernetes.io/target-type: ip
-  hosts: {}
+  host: ""

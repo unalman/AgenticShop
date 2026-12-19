@@ -394,7 +394,7 @@ priority: Phase 4 (Kubernetes) is next.
 
 **Started 2026-12-02 with Kubernetes — the MVP target.** Raw manifests to a local kind cluster first;
 **Helm done (2026-12-18, Kustomize deliberately not adopted)**; **a real ingress done (2026-12-18)**;
-YARP, mTLS, load/chaos and TLS-behind-a-domain follow.
+**the YARP gateway done (2026-12-19)**; mTLS, load/chaos and TLS-behind-a-domain follow.
 
 - Kubernetes: **kind leg complete, AWS leg verified; Helm done (2026-12-18)** — the platform
   (PostgreSQL — one instance, three databases, per-service non-superuser roles — RabbitMQ, namespaces,
@@ -406,14 +406,23 @@ YARP, mTLS, load/chaos and TLS-behind-a-domain follow.
   the same chart, verified live 2026-12-18. Kustomize deliberately not adopted
   (`DECISIONS.md` → "Helm for the app release")
 - Ingress: **done 2026-12-18** — one `Ingress` in the chart
-  (`DECISIONS.md` → "A real ingress: nginx on kind, an internet-facing ALB on EKS"). kind routes
+  (`DECISIONS.md` → "A real ingress: nginx on kind, an internet-facing ALB on EKS"). kind routed
   `catalog.localhost` / `stock.localhost` / `ordering.localhost` through ingress-nginx on host port 80
-  (NodePorts 5081-5083 stay as the side door); EKS routes the three `/api/v1/...` prefixes through one
+  (NodePorts 5081-5083 stay as the side door); EKS routed the three `/api/v1/...` prefixes through one
   internet-facing ALB from the AWS Load Balancer Controller, whose Pod Identity role is Terraform's and
   whose installation is a deploy-script step. `/health` stays cluster-internal. **TLS is deferred until
   a domain exists**, so both listeners are HTTP. Both legs verified live 2026-12-18: on EKS the deploy
   ran all seven steps, the 200/401 pair held over the internet and a full authenticated smoke went
-  through the ALB, then the platform was destroyed again
+  through the ALB, then the platform was destroyed again. **The gateway task (below) collapsed both
+  legs' rules into one** — `/api/v1` → gateway
+- Gateway: **done 2026-12-19** — `AgenticShop.Gateway` (YARP), the application-tier single entry
+  point (`DECISIONS.md` → "A YARP gateway: pass-through, one ingress rule, no-dependency health").
+  One ingress rule on each leg — `agenticshop.localhost/api/v1` through nginx on kind, host-less
+  `/api/v1` through the ALB on EKS — and the gateway splits the three prefixes from its own config,
+  identical in every environment. Auth is **pass-through**: the services keep validating every
+  token, so the side doors enforce the same policy; east-west (Ordering → Catalog) never passes
+  through it. `/health` is unreachable from outside on both legs now. Rate limiting and caching
+  stay deferred until a need is measured
 - AWS: **step 1 applied (2026-12-15)** — Terraform in `deploy/aws/` for a monthly budget alert and the
   ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
   its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order
@@ -438,13 +447,15 @@ YARP, mTLS, load/chaos and TLS-behind-a-domain follow.
   customer on the order", Ordering **O25**
 - GitHub Actions publishes the images (Task 3): **applied 2026-12-18, verified end to end** — a
   `publish` job in `ci.yml` (`needs: verify`, push to `main` only) assumes an IAM role over GitHub
-  OIDC (`deploy/aws/github.tf`) and pushes the six images to ECR, tagged with the first 7 characters
+  OIDC (`deploy/aws/github.tf`) and pushes the images to ECR — six repositories, seven since the
+  gateway task — tagged with the first 7 characters
   of the commit; re-runs skip existing tags. `deploy/eks/deploy.ps1` lost its default tag. The owner
   applied the role and set `AWS_PUBLISH_ROLE_ARN`; two consecutive `main` runs (`b3d5104`, `87e692e`)
   logged in over OIDC and published all six images, and `b3d5104` was deployed to the recreated
   platform, where the smoke settled an order with a real Cognito token. CI still deploys nothing. See
   `DECISIONS.md` → "CI publishes the images to ECR over OIDC"
-- YARP API gateway as the single entry point — deferred behind the base deploy
+- YARP API gateway as the single entry point: **done 2026-12-19** — the Gateway bullet above; its
+  features (rate limiting, caching) stay deferred until a need is measured
 - Service discovery and mTLS — deferred
 - k6 load testing; failure and chaos injection — deferred
 

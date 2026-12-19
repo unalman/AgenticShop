@@ -1,5 +1,5 @@
 # CI: build, test, a migrations drift gate, a Helm render gate, and — on main only — publishing the
-# six images to ECR over OIDC. No deployment, no cache. The reasoning is recorded in docs/DECISIONS.md
+# seven images to ECR over OIDC. No deployment, no cache. The reasoning is recorded in docs/DECISIONS.md
 # under "CI as a drift gate, not a deployment pipeline" and "CI publishes the images to ECR over OIDC".
 #
 # The verify job is one job, deliberately. The whole suite runs in about a minute, so splitting
@@ -105,13 +105,17 @@ jobs:
           fi
           grep -q 'agenticshop/catalog:local' kind-rendered.yaml
           grep -q 'agenticshop/catalog:ci-render' aws-rendered.yaml
-          # The Ingress is the front door: kind host-based through nginx, AWS path-based through an
-          # internet-facing ALB. A values edit that silently drops one shape fails here, not at deploy.
+          # The Ingress is the front door: one rule to the gateway on both legs — kind host-based
+          # through nginx, AWS path-based through an internet-facing ALB. A values edit that
+          # silently drops one shape fails here, not at deploy.
           grep -q 'ingressClassName: nginx' kind-rendered.yaml
-          grep -q 'host: catalog.localhost' kind-rendered.yaml
+          grep -q 'host: agenticshop.localhost' kind-rendered.yaml
           grep -q 'ingressClassName: alb' aws-rendered.yaml
           grep -q 'alb.ingress.kubernetes.io/scheme: internet-facing' aws-rendered.yaml
-          grep -q 'path: /api/v1/products' aws-rendered.yaml
+          grep -q 'path: /api/v1' aws-rendered.yaml
+          # The gateway is the fourth workload: one Deployment, and no migration-hook twin.
+          grep -q 'agenticshop/gateway:local' kind-rendered.yaml
+          grep -q 'agenticshop/gateway:ci-render' aws-rendered.yaml
           if grep -q 'localhost' aws-rendered.yaml; then
             echo "a kind-only host leaked into the AWS render" >&2
             exit 1
@@ -146,7 +150,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The ARN is a secret only because it contains the account id; the role itself grants push
-      # access to six ECR repositories and nothing else. mask-aws-account-id keeps the id out of
+      # access to seven ECR repositories and nothing else. mask-aws-account-id keeps the id out of
       # the log even where an error message would otherwise print it.
       - name: Configure AWS credentials over OIDC
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
@@ -159,7 +163,7 @@ jobs:
         id: ecr
         uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
-      - name: Build and push the six images
+      - name: Build and push the seven images
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
           FULL_SHA: ${{ github.sha }}
@@ -171,25 +175,33 @@ jobs:
             [catalog]=AgenticShop.Catalog
             [stock]=AgenticShop.Stock
             [ordering]=AgenticShop.Ordering
+            [gateway]=AgenticShop.Gateway
           )
+
+          repos=()
+          for service in catalog stock ordering; do
+            repos+=("agenticshop/${service}" "agenticshop/${service}-migrations")
+          done
+          # The gateway has no -migrations twin: no database, no schema, nothing to bundle.
+          # Its repository must exist in ECR before the first push that contains it — the
+          # deploy/aws Terraform plan grows by the repository, and the owner applies it first.
+          repos+=("agenticshop/gateway")
 
           # Tags are immutable, so a re-run must skip what already exists. Only
           # ImageNotFoundException means "missing"; any other error (denied, wrong region,
-          # network) fails the job rather than being read as "not there".
+          # network, a repository nobody applied yet) fails the job rather than being read
+          # as "not there".
           missing=()
-          for service in catalog stock ordering; do
-            for suffix in "" "-migrations"; do
-              repo="agenticshop/${service}${suffix}"
-              if aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$TAG" >/dev/null 2>describe-error.txt; then
-                echo "exists, skipping: $repo:$TAG"
-              elif grep -q "ImageNotFoundException" describe-error.txt; then
-                missing+=("$repo")
-              else
-                cat describe-error.txt >&2
-                echo "describe-images failed for $repo with an error other than ImageNotFoundException" >&2
-                exit 1
-              fi
-            done
+          for repo in "${repos[@]}"; do
+            if aws ecr describe-images --repository-name "$repo" --image-ids "imageTag=$TAG" >/dev/null 2>describe-error.txt; then
+              echo "exists, skipping: $repo:$TAG"
+            elif grep -q "ImageNotFoundException" describe-error.txt; then
+              missing+=("$repo")
+            else
+              cat describe-error.txt >&2
+              echo "describe-images failed for $repo with an error other than ImageNotFoundException" >&2
+              exit 1
+            fi
           done
 
           # Build everything missing first, then push: a broken Dockerfile publishes nothing.

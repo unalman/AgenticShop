@@ -1,0 +1,80 @@
+{{/*
+The gateway: a fourth Deployment, deliberately not folded into deployments.yaml's range. Its env
+shape is nothing like the services' — no connection string, no broker URL, no auth variables (the
+Task 6 pass-through decision: the ABSENCE of those variables is the decision), and its /health
+checks no dependency, so readiness may safely point at it. That is the one probe difference from
+the services, and it is earned rather than copied: a service readiness gate on /health would tie
+traffic to its database, while the gateway's /health answers for the process alone. The routing
+table lives in the image (appsettings.json, ReverseProxy): the in-cluster DNS names are identical
+on kind and on EKS, so there is nothing environment-shaped for values to say.
+*/}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gateway
+  template:
+    metadata:
+      labels:
+        app: gateway
+    spec:
+      containers:
+        - name: gateway
+          image: "{{ .Values.image.registry }}agenticshop/gateway:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 8080
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            - name: ASPNETCORE_HTTP_PORTS
+              value: "8080"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            failureThreshold: 30
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: gateway
+spec:
+  # ClusterIP always: the front door is the Ingress on both legs. The NodePort side doors
+  # (5081-5083) stay service-direct on kind, deliberately — they are how the smoke scripts and
+  # the http files bypass the proxy, and how a gateway failure is distinguished from a service one.
+  type: ClusterIP
+  selector:
+    app: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

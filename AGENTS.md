@@ -25,11 +25,12 @@ deliberate divergences recorded in §10, **Ordering** is the orchestrator — th
 outbound calls, and the one that forced the conventions to be re-derived rather than copied.
 **`AgenticShop.Shared`** was extracted in Phase 1 and is not a service: it holds the filter, the
 correlation middleware, `IRequestContract`, the logging, tracing and health-response configuration
-and the exception-handler skeleton.
+and the exception-handler skeleton. **`AgenticShop.Gateway`** (Task 6) is not a domain service
+either: a YARP front door with pass-through auth, no database, no domain — see §2.
 
-Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **642 pass**
+Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **659 pass**
 (Shared 61 unit; Catalog 69 unit + 57 integration; Stock 95 unit + 71 integration; Ordering 178 unit
-+ 111 integration). Database isolation verified 22/22.
++ 111 integration; Gateway 3 unit + 14 integration). Database isolation verified 22/22.
 
 ## 2. Service boundaries
 
@@ -38,8 +39,14 @@ Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **
 | Catalog | 5081 | `agenticshop_catalog` | `catalog_svc` |
 | Stock | 5082 | `agenticshop_stock` | `stock_svc` |
 | Ordering | 5083 | `agenticshop_ordering` | `ordering_svc` |
+| Gateway | 5080 | — none | — |
 
 - One process, one database, one migration history per service. Independently deployable.
+- **`AgenticShop.Gateway` is not a domain service** — it is the north-south front door (YARP, Task
+  6): no database, no domain, no reference to any service, its routing table is configuration.
+  **East-west calls never pass through it** (Ordering → Catalog stays direct), and it holds no
+  auth: tokens pass through untouched and the services keep validating them, so every route into a
+  service enforces the same policy whether or not it used the front door.
 - **No cross-service `ProjectReference`.** `Directory.Build.targets` fails the build if a project
   under `src/` references another under `src/`. A consumer defines its own client contract — an
   interface plus a typed `HttpClient` — inside its own project.
@@ -214,7 +221,7 @@ each deferral, including the few with no assigned phase: `docs/DECISIONS.md`.
 
 **Still deferred — do not add:**
 
-**API gateway (YARP) · CQRS · DDD tactical patterns · event sourcing.**
+**CQRS · DDD tactical patterns · event sourcing.**
 
 Also do not add at this size: a cache (Redis or otherwise), repository or service layers, an
 `Application` layer, a mediator, `Result<T>` monads, a mapping framework, domain-event plumbing,
@@ -233,7 +240,7 @@ configured once in `AgenticShop.Shared/Logging`) · **OpenTelemetry tracing in a
 `AgenticShop.Shared/Health`) · **service containers** — one shared `docker/Dockerfile.service` behind
 compose's opt-in `full` profile (→ "One Dockerfile for three services") · **a CI gate** —
 `.github/workflows/ci.yml`: build, the full suite, a per-service migrations drift check (→
-"CI as a drift gate, not a deployment pipeline"), and — on `main` only — publishing the six images
+"CI as a drift gate, not a deployment pipeline"), and — on `main` only — publishing the seven images
 to ECR over GitHub OIDC (Task 3 → "CI publishes the images to ECR over OIDC"). **CI still deploys
 nothing**; `deploy/eks/deploy.ps1 -Tag <commit>` stays manual · **RabbitMQ in compose** — in the **default**
 profile, not `full`, because a broker has no host-process equivalent and no port to collide with, so
@@ -267,12 +274,21 @@ database, and secrets must never enter Helm's release metadata. The services run
 §4.4's Development-only `MigrateAsync` does not apply, so the schema is applied explicitly. Kustomize
 is deliberately not adopted — one tool per problem. **Terraform** — in `deploy/aws/`, for AWS resources
 only. Never commit its state or `terraform.tfvars`, and never `apply` or `destroy` without being asked.
-**Ingress** (Task 5) — one `Ingress` in the chart: host-based `<service>.localhost` through
-ingress-nginx on kind, one path-based rule through an **internet-facing ALB** on EKS (AWS Load
-Balancer Controller; its Pod Identity role is Terraform's, its installation is the script's). The
-internet exposure is deliberate and rests on Task 2's auth; `/health` is never routed, and **TLS stays
-deferred until a domain exists** — listeners are HTTP only. YARP, mTLS, service discovery and
-load/chaos testing stay deferred behind it.
+**Ingress** (Task 5, reshaped by Task 6) — one `Ingress` in the chart with exactly one rule:
+`/api/v1` → the gateway, host-based `agenticshop.localhost` through ingress-nginx on kind, one
+path-based rule with no host through an **internet-facing ALB** on EKS (AWS Load Balancer
+Controller; its Pod Identity role is Terraform's, its installation is the script's). The internet
+exposure is deliberate and rests on Task 2's auth; `/health` is never routed, and **TLS stays
+deferred until a domain exists** — listeners are HTTP only. **API gateway (YARP)** (Task 6, owner
+lift 2026-12-19) — `AgenticShop.Gateway` (§2): routing plus observability parity, authentication
+**pass-through** (it registers none of its own; a 401 from the gateway process would be a design
+break, and an integration test holds that line). Its two silent-failure traps: the forwarded hop
+carries `traceparent` only because `AddServiceTracing` gets `instrumentHttpClient: true` — without
+it the correlation chain breaks at the gateway with nothing failing; and in a
+`WebApplicationFactory`, `builder.Configure(...)` **replaces** the minimal-hosting pipeline instead
+of prepending to it (measured: every endpoint 404'd, `/health` included) — prepend via
+`IStartupFilter`. Rate limiting, caching, mTLS, service discovery and load/chaos testing stay
+deferred; a gateway feature is added only when a need is measured.
 
 **Now permitted, because the owner lifted it for Task 2 (2026-12-17): authentication / authorization.**
 Cognito issues tokens; JWT bearer is configured once in `AgenticShop.Shared/Authentication`

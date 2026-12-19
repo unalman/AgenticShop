@@ -2,9 +2,13 @@ locals {
   services = ["catalog", "stock", "ordering"]
 
   # Two images per service, as in deploy/kind: the API, and the EF migration bundle its Job runs.
-  repositories = toset(flatten([
-    for service in local.services : [service, "${service}-migrations"]
-  ]))
+  # The gateway is the exception — no database, no schema, so no bundle and a single image.
+  repositories = toset(concat(
+    flatten([
+      for service in local.services : [service, "${service}-migrations"]
+    ]),
+    ["gateway"]
+  ))
 }
 
 resource "aws_ecr_repository" "this" {
