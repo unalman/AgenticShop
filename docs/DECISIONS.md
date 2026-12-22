@@ -1344,7 +1344,7 @@ Each was considered and declined, with the phase that would justify it:
 | Payment / any money movement | Not in scope at any phase. It is also what keeps the confirm-phase residual survivable — a `PartiallyConfirmed` order strands *inventory*, not money. Adding a payment step would turn it into a financial inconsistency. The prerequisite stated here was wrong twice over: the outbox has since landed (Ordering **O19**), and the saga never did and is no longer planned (Ordering **O22**) — but O22 names payment as exactly the second step that would re-earn a saga, so the decline stands for a stronger reason than the one recorded here |
 | Compensating return-to-stock for a confirmed reservation | Stock's `Confirmed` is terminal by decision D3 and confirm decrements `quantity_on_hand`, so undoing one needs a new inventory-adjustment transition with its own audit trail. Ordering records a terminal `PartiallyConfirmed` order instead — see `src/AgenticShop.Ordering/docs/DECISIONS.md` → O14 |
 | CORS policy | No browser client |
-| Rate limiting, HTTPS, HSTS, tightened `AllowedHosts` | No non-local deployment |
+| HTTPS, HSTS, tightened `AllowedHosts` | No domain: §8 defers TLS termination until one exists, and HSTS and a real `AllowedHosts` are the same decision waiting on it. **Rate limiting left this row 2026-12-22** — lifted by the project owner (Task 7) → "Rate limiting at the gateway: per-IP fixed window, explicit XFF trust" |
 | Stock list/paging endpoint | Nothing needed it; symmetry is not a reason |
 
 **Polly / resilience was on this list until Phase 1 closed it.** It was declined for as long as

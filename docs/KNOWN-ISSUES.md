@@ -365,8 +365,16 @@ fifth with any future service.
 
 **No CORS policy.** *Info.* Irrelevant for service-to-service; will block a browser admin UI.
 
-**`AllowedHosts: "*"`, no rate limiting, no HTTPS/HSTS.** *Info.* Correct for local Phase 0.
-Tighten before any non-local deployment.
+**`AllowedHosts: "*"`, no HTTPS/HSTS.** *Info.* Correct for local Phase 0. Tighten before any
+non-local deployment; both wait on a real domain, which §8 defers TLS termination until.
+
+**Rate limiting left this entry 2026-12-22, and only at the front door.** *Info.* Task 7 put one
+fixed window per resolved client IP in the gateway — 429 above it, `Retry-After`, `/health` exempt.
+The three services still carry no limiter, so the NodePort side doors, `port-forward` and the
+east-west hop stay unlimited **by design**: they never enter the gateway
+(`DECISIONS.md` → "Rate limiting at the gateway: per-IP fixed window, explicit XFF trust"). It stops
+being acceptable the moment a route into a service exists that is neither the front door nor trusted,
+which is why this is a recorded residual rather than a closed one.
 
 **`UserSecretsId` is declared but unused.** *Info.* All three services declare one;
 `appsettings.Development.json` holds the local placeholder instead. It is documented in
