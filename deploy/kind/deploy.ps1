@@ -77,10 +77,18 @@ spec:
                   number: 80
 '@
 $webhookReady = $false
+# Same trap as the cluster check above, and it fired for real after a Docker restart recreated the
+# admission Jobs: while the webhook is down, the dry-run kubectl writes its error to stderr, and
+# under $ErrorActionPreference = "Stop" a redirected stderr line becomes a terminating
+# NativeCommandError — killing the retry loop on its FIRST attempt, which is the one attempt whose
+# failure the loop exists to absorb. Earlier runs never hit it because the webhook happened to be
+# ready immediately. Relaxed around the loop, restored after, like every other native-call probe.
+$ErrorActionPreference = "Continue"
 for ($i = 0; $i -lt 36 -and -not $webhookReady; $i++) {
   $canary | kubectl apply --dry-run=server -f - 2>$null | Out-Null
   if ($LASTEXITCODE -eq 0) { $webhookReady = $true } else { Start-Sleep -Seconds 5 }
 }
+$ErrorActionPreference = "Stop"
 if (-not $webhookReady) { throw "the ingress-nginx admission webhook never became ready" }
 
 # 3. Build and load the seven images: a migration bundle + the service per project, plus the
