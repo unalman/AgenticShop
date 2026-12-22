@@ -7,7 +7,9 @@
 # extraPortMappings publish the three services' NodePorts on the host's 5081-5083 — the same ports
 # docker-compose and launchSettings use, so http/*.http works unchanged against the cluster — and
 # port 80, where the ingress-nginx controller listens on the node (hostPort in its manifest), for
-# http://catalog.localhost and friends. A kind node is a container, so neither is reachable from
+# http://agenticshop.localhost — the gateway front door (the per-service hosts this mapping was
+# made for were replaced by it in the gateway task). A kind node is a container, so neither is
+# reachable from
 # the host without this mapping. Mappings apply only at cluster creation: a cluster made before
 # the port-80 entry must be deleted once (kind delete cluster --name agenticshop) to gain it.
 # 443 is deliberately unmapped — TLS is deferred until a domain exists (docs/tasks/05-ingress.md).

@@ -35,6 +35,7 @@ Everything here describes the verified current state.
 | Ingress (kind) | ingress-nginx, official provider manifest applied by `deploy/kind/deploy.ps1` | controller-v1.15.1 |
 | Ingress (EKS) | AWS Load Balancer Controller, official `eks` chart installed by `deploy/eks/deploy.ps1`; internet-facing ALB | chart 3.8.0 / v3.8.0 |
 | Gateway | `Yarp.ReverseProxy` — `AgenticShop.Gateway`, the app-tier front door behind the ingress; pass-through auth, routes from its own `appsettings.json` | 2.3.0 |
+| Rate limiting | `Microsoft.AspNetCore.RateLimiting` — framework built-in (no package, so nothing to pin beyond the TFM), gateway only: per-client-IP fixed window, XFF trust list per environment | 11.0.x |
 | Service images | `mcr.microsoft.com/dotnet/sdk` (build) → `…/aspnet` (runtime). One Dockerfile for the three services and the gateway, parameterised by project name; tags float the minor | 11.0 |
 | Test DB / host | `Testcontainers.PostgreSql` + `Testcontainers.RabbitMQ` / `Mvc.Testing` | 4.15.0 / 11.0.0 |
 | Tests | xunit + FluentAssertions | 2.9.3 / 8.11.0 |

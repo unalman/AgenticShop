@@ -29,6 +29,13 @@ services:
   ordering:
     nodePort: null
 
+gateway:
+  # The rate limiter's X-Forwarded-For trust list, as CIDR blocks. Empty (the default, and the
+  # compose/dev shape) switches XFF processing off entirely: the socket peer is the client, and a
+  # spoofed header cannot pick its own bucket. Each environment names the one proxy that appends
+  # the real client: kind the pod CIDR (nginx), EKS the VPC CIDR (the ALB's ENIs).
+  knownNetworks: []
+
 ingress:
   # false renders no Ingress; the environment files turn it on.
   enabled: false

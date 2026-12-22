@@ -54,7 +54,10 @@ kubectl --context agenticshop-aws delete namespace agenticshop logging
   HTTP:80 — **TLS is deferred until a domain exists**, so tokens cross the internet unencrypted; a
   real limitation, recorded in `docs/DECISIONS.md` → "A real ingress: nginx on kind, an
   internet-facing ALB on EKS". The gateway validates nothing itself (pass-through, → "A YARP
-  gateway"); the 401s are the services'. `kubectl port-forward` remains for bypassing the ingress.
+  gateway"); the 401s are the services'. It does rate-limit: **429 above 100 requests/minute per
+  client IP**, resolved through the ALB's `X-Forwarded-For` (the VPC CIDR is the trust list;
+  `docs/DECISIONS.md` → "Rate limiting at the gateway"). `kubectl port-forward` remains for
+  bypassing the ingress — and the limiter, which is deliberate.
 - **`init-databases.sh` is not the script compose uses.** The RDS master user is not a superuser, so the
   steps differ; the isolation it produces is the same.
 - **The RDS master password is in the cluster only while `database-init` runs.** The script deletes it

@@ -116,6 +116,20 @@ jobs:
           # The gateway is the fourth workload: one Deployment, and no migration-hook twin.
           grep -q 'agenticshop/gateway:local' kind-rendered.yaml
           grep -q 'agenticshop/gateway:ci-render' aws-rendered.yaml
+          # The rate limiter's XFF trust list is the one environment-shaped gateway value: kind
+          # trusts its pod CIDR (the nginx pods), AWS the VPC CIDR (the ALB's ENIs). Each render
+          # must carry its own — and NOT the other's, or a values swap would silently partition
+          # every client behind a proxy nobody named.
+          grep -q '10.244.0.0/16' kind-rendered.yaml
+          grep -q '10.0.0.0/16' aws-rendered.yaml
+          if grep -q '10.0.0.0/16' kind-rendered.yaml; then
+            echo "the AWS trust network leaked into the kind render" >&2
+            exit 1
+          fi
+          if grep -q '10.244.0.0/16' aws-rendered.yaml; then
+            echo "the kind trust network leaked into the AWS render" >&2
+            exit 1
+          fi
           if grep -q 'localhost' aws-rendered.yaml; then
             echo "a kind-only host leaked into the AWS render" >&2
             exit 1

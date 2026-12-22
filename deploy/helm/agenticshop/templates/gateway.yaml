@@ -5,8 +5,10 @@ Task 6 pass-through decision: the ABSENCE of those variables is the decision), a
 checks no dependency, so readiness may safely point at it. That is the one probe difference from
 the services, and it is earned rather than copied: a service readiness gate on /health would tie
 traffic to its database, while the gateway's /health answers for the process alone. The routing
-table lives in the image (appsettings.json, ReverseProxy): the in-cluster DNS names are identical
-on kind and on EKS, so there is nothing environment-shaped for values to say.
+table lives in the image (appsettings.json, ReverseProxy) — the in-cluster DNS names are identical
+on kind and on EKS. The one environment-shaped value is the rate limiter's XFF trust list
+(gateway.knownNetworks): kind trusts its pod CIDR (the nginx controller's pods), EKS the VPC CIDR
+(the ALB's ENIs) — whoever appends the real client to X-Forwarded-For is whoever the door trusts.
 */}}
 apiVersion: apps/v1
 kind: Deployment
@@ -36,6 +38,10 @@ spec:
               value: Production
             - name: ASPNETCORE_HTTP_PORTS
               value: "8080"
+            {{- range $index, $network := .Values.gateway.knownNetworks }}
+            - name: RateLimiting__KnownNetworks__{{ $index }}
+              value: {{ $network | quote }}
+            {{- end }}
           startupProbe:
             httpGet:
               path: /health

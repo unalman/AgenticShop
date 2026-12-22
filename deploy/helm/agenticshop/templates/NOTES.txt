@@ -14,6 +14,8 @@ Access: ingress-nginx on host port 80 — one front door, http://agenticshop.loc
 .NET clients fail — use curl. The gateway behind it splits the /api/v1 prefixes.) The NodePort side
 doors still reach the services directly on host ports 5081 (catalog), 5082 (stock), 5083 (ordering).
 {{- end }}
+The front door answers 429 (with Retry-After) above 100 requests/minute per client IP; the side
+doors are deliberately unlimited — they bypass the gateway, which is how you tell the two apart.
 
 History:  helm history {{ .Release.Name }} -n {{ .Release.Namespace }}
 Rollback: helm rollback {{ .Release.Name }} <REVISION> -n {{ .Release.Namespace }} --wait

@@ -22,3 +22,11 @@ ingress:
   enabled: true
   className: nginx
   host: agenticshop.localhost
+
+# The nginx controller's pods are the ones appending the real client to X-Forwarded-For, and they
+# live in kind's pod network. kind-config.yaml sets no networking override, so this is kind's
+# default podSubnet — re-measured on the live cluster (kubectl get nodes -o jsonpath podCIDR)
+# when this value is touched, never trusted from memory.
+gateway:
+  knownNetworks:
+    - 10.244.0.0/16

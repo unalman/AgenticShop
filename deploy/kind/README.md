@@ -121,6 +121,9 @@ database.
 
 ## What this MVP deliberately does not have
 
-No mTLS, no TLS (the ingress is HTTP-only until a domain exists), no rate limiting or caching at the
-gateway (deferred until a need is measured — `docs/DECISIONS.md` → "A YARP gateway"). One Postgres
+No mTLS, no TLS (the ingress is HTTP-only until a domain exists), no caching at the gateway
+(deferred until a need is measured). The front door **does** rate-limit: 429 above 100 requests per
+minute per client IP, resolved through nginx's `X-Forwarded-For` (`docs/DECISIONS.md` → "Rate
+limiting at the gateway"); the NodePort side doors deliberately do not — they bypass the gateway,
+which is how you tell a limiter rejection from a service problem. One Postgres
 instance, not three. `AllowedHosts` is still `*`. These are the next Phase 4 steps.

@@ -394,7 +394,8 @@ priority: Phase 4 (Kubernetes) is next.
 
 **Started 2026-12-02 with Kubernetes — the MVP target.** Raw manifests to a local kind cluster first;
 **Helm done (2026-12-18, Kustomize deliberately not adopted)**; **a real ingress done (2026-12-18)**;
-**the YARP gateway done (2026-12-19)**; mTLS, load/chaos and TLS-behind-a-domain follow.
+**the YARP gateway done (2026-12-19)**; **gateway rate limiting done (2026-12-22)**; mTLS,
+load/chaos and TLS-behind-a-domain follow.
 
 - Kubernetes: **kind leg complete, AWS leg verified; Helm done (2026-12-18)** — the platform
   (PostgreSQL — one instance, three databases, per-service non-superuser roles — RabbitMQ, namespaces,
@@ -421,8 +422,11 @@ priority: Phase 4 (Kubernetes) is next.
   `/api/v1` through the ALB on EKS — and the gateway splits the three prefixes from its own config,
   identical in every environment. Auth is **pass-through**: the services keep validating every
   token, so the side doors enforce the same policy; east-west (Ordering → Catalog) never passes
-  through it. `/health` is unreachable from outside on both legs now. Rate limiting and caching
-  stay deferred until a need is measured
+  through it. `/health` is unreachable from outside on both legs now.
+- Rate limiting at the front door: **done 2026-12-22** — one fixed window per **resolved** client IP
+  (100/min, then 429 + `Retry-After`), health exempt, side doors deliberately unlimited
+  (`DECISIONS.md` → "Rate limiting at the gateway: per-IP fixed window, explicit XFF trust").
+  Caching stays deferred until a need is measured
 - AWS: **step 1 applied (2026-12-15)** — Terraform in `deploy/aws/` for a monthly budget alert and the
   ECR repositories. **Step 2 applied (2026-12-17)** — VPC, RDS and EKS in `deploy/aws/platform/`, with
   its own state so it can be destroyed between sessions, and the services in `deploy/eks/`; an order
@@ -454,8 +458,10 @@ priority: Phase 4 (Kubernetes) is next.
   logged in over OIDC and published all six images, and `b3d5104` was deployed to the recreated
   platform, where the smoke settled an order with a real Cognito token. CI still deploys nothing. See
   `DECISIONS.md` → "CI publishes the images to ECR over OIDC"
-- YARP API gateway as the single entry point: **done 2026-12-19** — the Gateway bullet above; its
-  features (rate limiting, caching) stay deferred until a need is measured
+- YARP API gateway as the single entry point: **done 2026-12-19** — the Gateway bullet above. Its
+  first feature followed: **rate limiting done 2026-12-22** (per-client-IP fixed window at the
+  door, 429 + Retry-After; `DECISIONS.md` → "Rate limiting at the gateway"). Caching stays
+  deferred until a need is measured
 - Service discovery and mTLS — deferred
 - k6 load testing; failure and chaos injection — deferred
 

@@ -17,12 +17,21 @@ public sealed class GatewayFixture : IAsyncLifetime
     {
         await Task.WhenAll(_catalog.StartAsync(), _stock.StartAsync(), _ordering.StartAsync());
 
-        _factory = new GatewayApiFactory(new Dictionary<string, string>
-        {
-            ["catalog"] = _catalog.BaseUrl,
-            ["stock"] = _stock.BaseUrl,
-            ["ordering"] = _ordering.BaseUrl,
-        });
+        _factory = new GatewayApiFactory(
+            new Dictionary<string, string>
+            {
+                ["catalog"] = _catalog.BaseUrl,
+                ["stock"] = _stock.BaseUrl,
+                ["ordering"] = _ordering.BaseUrl,
+            },
+            // These tests assert proxying, not limiting: the shared fixture lifts the permit far
+            // above anything this collection sends, so a new proxy test can never drift into a
+            // 429 because the suite grew. The limiter's own behaviour is asserted in
+            // GatewayRateLimitingTests, against its own small-limit factories.
+            new Dictionary<string, string>
+            {
+                ["RateLimiting:PermitLimit"] = "100000",
+            });
 
         Client = _factory.CreateClient();
     }

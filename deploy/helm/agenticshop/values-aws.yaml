@@ -24,3 +24,11 @@ ingress:
     alb.ingress.kubernetes.io/scheme: internet-facing
     alb.ingress.kubernetes.io/target-type: ip
   host: ""
+
+# The ALB's ENIs sit in the platform VPC (10.0.0.0/16, deploy/aws/platform/network.tf) and the ALB
+# is the hop appending the real client to X-Forwarded-For; with target-type ip the gateway sees
+# the ALB's VPC address as the socket peer. If the VPC CIDR ever changes in Terraform, this list
+# changes with it — the two must agree or every client shares the proxy's one bucket.
+gateway:
+  knownNetworks:
+    - 10.0.0.0/16

@@ -481,8 +481,70 @@ trusting documentation:
 `ImageNotFoundException` means "missing" — so the owner must apply that plan **before** the first
 push containing the gateway.
 
-**Revisit:** gateway *features* when a need is measured — rate limiting first, if abuse or a noisy
-neighbour ever appears; TLS stays the ingress's job until a domain exists.
+**Revisit:** gateway *features* when a need is measured — rate limiting came first, lifted by the
+owner rather than by abuse (the next entry); caching waits on measured read pressure; TLS stays the
+ingress's job until a domain exists.
+
+---
+
+### Rate limiting at the gateway: per-IP fixed window, explicit XFF trust
+
+**Context.** Task 6 built the gateway as pure routing and left its features behind the "only when a
+need is measured" rule. The owner lifted **rate limiting alone** on 2026-12-22 with no measured
+abuse — the need is pedagogical, recorded here honestly — and chose the three shapes: partition
+**per client IP**, **fixed window** (100 permits / 60 s), **one policy** for every route. Caching,
+mTLS, discovery and load/chaos stay deferred.
+
+**Decision (2026-12-22): the front door answers 429 when one client overruns its share, and only
+then.** Framework built-in `Microsoft.AspNetCore.RateLimiting` — no package, no Terraform, no image
+change. The limits live in the gateway's `appsettings.json`, validated at boot (§7: a limiter
+running on values nobody meant is either an outage or an open door). The chart carries the one
+environment-shaped value: the XFF trust list (`gateway.knownNetworks` → env).
+
+**Why the partition key is the *resolved* client.** Behind nginx or the ALB the socket peer is the
+proxy: partitioning on the raw `RemoteIpAddress` would put every client on the internet in one
+bucket — the first script kiddie becomes everyone's outage, with nothing failing loudly. The
+gateway therefore processes `X-Forwarded-For`, trusting exactly the one hop that appends the real
+client, named per environment: kind's pod CIDR `10.244.0.0/16` (the nginx pods), EKS's VPC CIDR
+`10.0.0.0/16` (the ALB's ENIs). This is the repository's **first and only `ForwardedHeaders`
+consumer**, flipping Task 6's "nothing reads these headers"; the three services still read none,
+and the render gate cross-checks that neither environment's CIDR leaks into the other's render.
+
+**Trust is explicit and fail-closed.** `ForwardedHeadersOptions` clears the framework defaults and
+trusts only what configuration names — and when the list is **empty**, `Program.cs` switches XFF
+processing **off** (`ForwardedHeaders.None`). That is not stylistic: an empty list was *measured*
+to still honour the header, so the compose/dev shape (no proxy in front) would have let any client
+pick its own partition. With `None`, the socket peer is the client and a spoofed header is inert.
+
+**The traps, all measured on the first red run rather than predicted:**
+
+- The framework's rejection status defaults to **503**, not 429 — which §4.7 semantics would read
+  as a dependency failure. `RejectionStatusCode` is set explicitly.
+- `Retry-After` is **not** emitted on rejection by default; the documented `OnRejected` callback
+  reads the window's remaining time off the rejected lease and writes the header.
+- `ForwardedHeadersMiddleware` trusts a **loopback peer implicitly**, whatever the lists say — an
+  in-process test of "untrusted client spoofs XFF" must move the simulated peer off loopback (the
+  test factory injects a TEST-NET address), or it exercises nothing.
+- An **empty trust list still honours XFF** (see above) — the framework's empty-list semantics are
+  not fail-closed, so this code makes them so.
+- On .NET 11, `ForwardedHeadersOptions.KnownNetworks` is deprecated (**ASPDEPR005**, superseded by
+  `KnownIPNetworks` over `System.Net.IPNetwork`) — and `TreatWarningsAsErrors` turns using the
+  deprecated property into a build error.
+
+**Health is exempt inside the partitioner**, not at the ingress: Kubernetes probes the pod
+directly, and a 429 on a probe would pull the pod from Service endpoints under load — one client's
+burst becoming an outage (§8's rule, now applied to the limiter). The exemption is asserted by a
+test that also proves the limiter around it is live, so "exempt" cannot silently degrade to "off".
+
+**Alternatives declined.** Sliding window / token bucket: more knobs for a smoothness nobody has
+needed; the fixed-window boundary artifact (up to 2× permits across a seam) is accepted and
+recorded. Per-route or per-service policies: route metadata plus a measured reason to differ.
+A distributed limiter: needs a shared store (Redis — §8 declines it); the state is in-memory and
+per pod, honest at `replicas: 1`, and the code says so — a replica bump multiplies effective
+capacity rather than breaking anything, but it changes what "100/min" means.
+
+**Revisit:** when replicas exceed 1 (per-pod semantics), when a client legitimately needs per-route
+limits, or when abuse gives a per-token or caching rule a measured reason.
 
 ---
 
@@ -1276,7 +1338,7 @@ Each was considered and declined, with the phase that would justify it:
 |---|---|
 | Redis | No cache pressure, and the store it was meant to hold already exists: `OrderIdempotencyKey` is a PostgreSQL table in Ordering's own database, reached through `OrderingDbContext.IdempotencyKeys`. **Removed from `docs/ROADMAP.md` in December 2026 rather than deferred to a phase** — the project owner's stated target is an MVP deployed to Kubernetes for testing, and a second datastore buys nothing on the way there. It is still not to be added: `AGENTS.md` §8 moved it from "still deferred" to "do not add at this size", which is the honest reason it was declined. Re-earning it needs measured read pressure on Catalog, not a plan |
 | Authentication / authorization | **Lifted 2026-12-17 by the project owner (Task 2)** — see "Authentication: Cognito, JWT bearer in Shared, and the customer on the order" under Security and configuration. The customer identity column on `Order` and the per-customer idempotency key shipped with it |
-| Kubernetes / Helm, YARP gateway | Phase 4 — **all three delivered**: Helm (Task 4), a real ingress (Task 5), and the gateway, **lifted 2026-12-19 by the project owner** (Task 6) → "A YARP gateway: pass-through, one ingress rule, no-dependency health". Gateway *features* (rate limiting, caching) and mTLS / service discovery stay deferred until a need is measured |
+| Kubernetes / Helm, YARP gateway | Phase 4 — **all three delivered**: Helm (Task 4), a real ingress (Task 5), and the gateway, **lifted 2026-12-19 by the project owner** (Task 6) → "A YARP gateway: pass-through, one ingress rule, no-dependency health". The first gateway feature followed: **rate limiting, lifted 2026-12-22** (Task 7) → "Rate limiting at the gateway: per-IP fixed window, explicit XFF trust". Caching and mTLS / service discovery stay deferred until a need is measured |
 | CQRS, DDD tactical patterns, event sourcing | No read pressure, no aggregate boundaries to enforce |
 | Reservation expiry / `ExpiresAtUtc` | Phase 3. Release is an explicit call only; no background worker. The cost became concrete with Ordering: a release that fails during compensation strands the hold, and nothing lifts it. Since Phase 1 the same worker would also lift a stranded idempotency claim |
 | Payment / any money movement | Not in scope at any phase. It is also what keeps the confirm-phase residual survivable — a `PartiallyConfirmed` order strands *inventory*, not money. Adding a payment step would turn it into a financial inconsistency. The prerequisite stated here was wrong twice over: the outbox has since landed (Ordering **O19**), and the saga never did and is no longer planned (Ordering **O22**) — but O22 names payment as exactly the second step that would re-earn a saga, so the decline stands for a stronger reason than the one recorded here |

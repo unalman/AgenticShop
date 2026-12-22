@@ -415,8 +415,8 @@ gateway is pass-through: the services keep validating every token, so the side d
 policy. The AWS leg — ECR and a budget
 alert (`deploy/aws`), VPC/RDS/EKS (`deploy/aws/platform`), the EKS manifests (`deploy/eks`) and
 CloudWatch logging — has **run end to end on AWS** with Cognito authentication. The platform is
-destroyed between sessions, so do not expect it to be running. Gateway features (rate limiting,
-caching) · service discovery and mTLS ·
+destroyed between sessions, so do not expect it to be running. The front door rate-limits per
+client IP (429 above 100/min). Caching · service discovery and mTLS ·
 load and chaos testing · TLS termination (needs a domain) stay deferred.
 
 The order is not arbitrary. Retrying without idempotency keys double-reserves stock;

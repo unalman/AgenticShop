@@ -28,9 +28,9 @@ correlation middleware, `IRequestContract`, the logging, tracing and health-resp
 and the exception-handler skeleton. **`AgenticShop.Gateway`** (Task 6) is not a domain service
 either: a YARP front door with pass-through auth, no database, no domain — see §2.
 
-Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **659 pass**
+Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **674 pass**
 (Shared 61 unit; Catalog 69 unit + 57 integration; Stock 95 unit + 71 integration; Ordering 178 unit
-+ 111 integration; Gateway 3 unit + 14 integration). Database isolation verified 22/22.
++ 111 integration; Gateway 11 unit + 21 integration). Database isolation verified 22/22.
 
 ## 2. Service boundaries
 
@@ -46,7 +46,9 @@ Verified baseline: `dotnet build` → 0 errors, 0 warnings. `dotnet test` → **
   6): no database, no domain, no reference to any service, its routing table is configuration.
   **East-west calls never pass through it** (Ordering → Catalog stays direct), and it holds no
   auth: tokens pass through untouched and the services keep validating them, so every route into a
-  service enforces the same policy whether or not it used the front door.
+  service enforces the same policy whether or not it used the front door. It does **rate-limit**
+  (Task 7): one fixed window per resolved client IP, 429 at the door; the side doors and east-west
+  hops stay unlimited by design.
 - **No cross-service `ProjectReference`.** `Directory.Build.targets` fails the build if a project
   under `src/` references another under `src/`. A consumer defines its own client contract — an
   interface plus a typed `HttpClient` — inside its own project.
@@ -287,8 +289,15 @@ carries `traceparent` only because `AddServiceTracing` gets `instrumentHttpClien
 it the correlation chain breaks at the gateway with nothing failing; and in a
 `WebApplicationFactory`, `builder.Configure(...)` **replaces** the minimal-hosting pipeline instead
 of prepending to it (measured: every endpoint 404'd, `/health` included) — prepend via
-`IStartupFilter`. Rate limiting, caching, mTLS, service discovery and load/chaos testing stay
-deferred; a gateway feature is added only when a need is measured.
+`IStartupFilter`. **Rate limiting** (Task 7, owner lift 2026-12-22) — one fixed window per client IP
+at the front door (429 + `Retry-After`), and its silent traps: behind nginx/ALB the socket peer is
+the *proxy*, so the partition key must be the XFF-resolved client — the trust list comes from the
+chart's values, and an empty list must switch XFF processing **off** (measured: an empty
+`ForwardedHeadersOptions` still honours the header, which would let any client pick its own
+bucket); the framework's rejection default is **503**, so the 429 is set explicitly; `/health` is
+exempt in the partitioner or a burst would pull the pod from endpoints. Caching, mTLS, service
+discovery and load/chaos testing stay deferred; any further gateway feature is added only when a
+need is measured.
 
 **Now permitted, because the owner lifted it for Task 2 (2026-12-17): authentication / authorization.**
 Cognito issues tokens; JWT bearer is configured once in `AgenticShop.Shared/Authentication`
